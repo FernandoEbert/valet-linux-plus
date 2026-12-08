@@ -5,8 +5,10 @@ namespace Valet\Tests;
 use ConsoleComponents\Writer;
 use Mockery;
 use Symfony\Component\Console\Output\BufferedOutput;
+use Valet\CommandLine;
 use Valet\Configuration;
 use Valet\DnsMasq;
+use Valet\Exceptions\VersionException;
 use Valet\Facades\Configuration as ConfigurationFacade;
 use Valet\Filesystem;
 use Valet\Interact;
@@ -14,6 +16,7 @@ use Valet\Mysql;
 use Valet\Nginx;
 use Valet\Ngrok;
 use Valet\PhpFpm;
+use Valet\Releases;
 use Valet\Site;
 use Valet\SiteIsolate;
 use Valet\SiteLink;
@@ -1392,5 +1395,199 @@ class CliTest extends TestCase
 
         $content = $output->fetch();
         $this->assertStringContainsString('Please provide ngrok auth token', $content);
+    }
+
+    /**
+     * @test
+     */
+    public function itWillUpdateToTheVersionPickedFromTheMenu(): void
+    {
+        Writer::fake();
+
+        $installed = $this->app->getVersion();
+        $this->mockReleases(['99.0.3', '99.0.0', '98.2.1', '98.2.0', $installed]);
+
+        $interact = Mockery::mock(Interact::class);
+        $interact->shouldReceive('setInteractive')->andReturnSelf();
+        $interact->shouldReceive('select')
+            ->once()
+            ->withArgs(fn (string $label, array $options, ?string $default) => $default === 'latest'
+                && $options === ['latest' => 'Latest (99.0.3)', '98.2.1' => '98.2.1'])
+            ->andReturn('98.2.1');
+        swap(Interact::class, $interact);
+
+        $this->expectUpdateScript(" update '98.2.1'");
+
+        $this->tester->run(['command' => 'update']);
+
+        $this->tester->assertCommandIsSuccessful();
+        $this->assertStringContainsString(
+            "Updating Valet Linux+ from $installed to 98.2.1",
+            $this->writerOutput()
+        );
+    }
+
+    /**
+     * @test
+     */
+    public function itWillUpdateToTheLatestVersionWithoutATerminal(): void
+    {
+        Writer::fake();
+
+        $this->mockReleases(['99.0.3', '99.0.0', '98.2.1', $this->app->getVersion()]);
+        $this->expectUpdateScript(" update '99.0.3'");
+
+        $this->tester->run(['command' => 'update']);
+
+        $this->tester->assertCommandIsSuccessful();
+    }
+
+    /**
+     * @test
+     */
+    public function itWillOnlyCleanUpWhenAlreadyOnTheLatestVersion(): void
+    {
+        Writer::fake();
+
+        $this->mockReleases([$this->app->getVersion(), '1.0.4', '1.0.0']);
+
+        $interact = Mockery::mock(Interact::class);
+        $interact->shouldReceive('setInteractive')->andReturnSelf();
+        $interact->shouldReceive('select')->never();
+        swap(Interact::class, $interact);
+
+        $this->expectUpdateScript('');
+
+        $this->tester->run(['command' => 'update']);
+
+        $this->tester->assertCommandIsSuccessful();
+        $this->assertStringContainsString('You have the latest version of Valet Linux+', $this->writerOutput());
+    }
+
+    /**
+     * @return array<string, array{string, string, string}>
+     */
+    public function requestedVersionProvider(): array
+    {
+        return [
+            'latest'          => ['latest', '99.0.3', 'Updating'],
+            'minor line'      => ['98.2', '98.2.1', 'Updating'],
+            'exact version'   => ['v99.0.0', '99.0.0', 'Updating'],
+            'older minor'     => ['1.0', '1.0.4', 'Downgrading'],
+            'older exact one' => ['1.0.0', '1.0.0', 'Downgrading'],
+        ];
+    }
+
+    /**
+     * @test
+     * @dataProvider requestedVersionProvider
+     */
+    public function itWillInstallTheRequestedVersion(string $requested, string $expected, string $verb): void
+    {
+        Writer::fake();
+
+        $installed = $this->app->getVersion();
+        $this->mockReleases(['99.0.3', '99.0.0', '98.2.1', '98.2.0', $installed, '1.0.4', '1.0.0']);
+        $this->expectUpdateScript(" update '$expected'");
+
+        $this->tester->run(['command' => 'update', 'release' => $requested]);
+
+        $this->tester->assertCommandIsSuccessful();
+        $this->assertStringContainsString(
+            "$verb Valet Linux+ from $installed to $expected",
+            $this->writerOutput()
+        );
+    }
+
+    /**
+     * @test
+     */
+    public function itWillNotReinstallTheRequestedVersionWhenItIsTheInstalledOne(): void
+    {
+        Writer::fake();
+
+        $installed = $this->app->getVersion();
+        $this->mockReleases(['99.0.3', $installed]);
+        $this->expectUpdateScript('');
+
+        $this->tester->run(['command' => 'update', 'release' => $installed]);
+
+        $this->tester->assertCommandIsSuccessful();
+        $this->assertStringContainsString("Valet Linux+ $installed is already installed", $this->writerOutput());
+    }
+
+    /**
+     * @test
+     */
+    public function itWillRejectAVersionThatWasNotPublished(): void
+    {
+        Writer::fake();
+
+        $this->mockReleases(['99.0.3', '98.2.1']);
+
+        $commandLine = Mockery::mock(CommandLine::class);
+        $commandLine->shouldReceive('passthru')->never();
+        swap(CommandLine::class, $commandLine);
+
+        $this->tester->run(['command' => 'update', 'release' => '97.0']);
+
+        $this->assertSame(1, $this->tester->getStatusCode());
+        $this->assertStringContainsString(
+            'Version [97.0] is not a published release of Valet Linux+. Available: 99.0.3, 98.2.1.',
+            $this->writerOutput()
+        );
+    }
+
+    /**
+     * @test
+     */
+    public function itWillNotUpdateWhenTheReleasesCannotBeListed(): void
+    {
+        Writer::fake();
+
+        $releases = Mockery::mock(Releases::class);
+        $releases->shouldReceive('all')->once()->andThrow(new VersionException('GitHub is unreachable'));
+        swap(Releases::class, $releases);
+
+        $commandLine = Mockery::mock(CommandLine::class);
+        $commandLine->shouldReceive('passthru')->never();
+        swap(CommandLine::class, $commandLine);
+
+        $this->tester->run(['command' => 'update']);
+
+        $this->assertSame(1, $this->tester->getStatusCode());
+        $this->assertStringContainsString('GitHub is unreachable', $this->writerOutput());
+    }
+
+    /**
+     * Fake the published releases, keeping the real version logic.
+     *
+     * @param array<int, string> $versions
+     */
+    private function mockReleases(array $versions): void
+    {
+        $releases = Mockery::mock(Releases::class)->makePartial();
+        $releases->shouldReceive('all')->once()->andReturn($versions);
+        swap(Releases::class, $releases);
+    }
+
+    /**
+     * Expect one single run of the update script, so that no test ever runs the real one.
+     */
+    private function expectUpdateScript(string $arguments): void
+    {
+        $commandLine = Mockery::mock(CommandLine::class);
+        $commandLine->shouldReceive('passthru')
+            ->once()
+            ->with(VALET_ROOT_PATH . '/cli/scripts/update.sh' . $arguments);
+        swap(CommandLine::class, $commandLine);
+    }
+
+    private function writerOutput(): string
+    {
+        /** @var BufferedOutput $output */
+        $output = Writer::output();
+
+        return $output->fetch();
     }
 }
