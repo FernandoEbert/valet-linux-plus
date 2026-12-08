@@ -7,6 +7,8 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Valet\Drivers\ValetDriver;
 use Valet\Exceptions\ConfigurationException;
+use Valet\Exceptions\VersionException;
+use Valet\Facades\CommandLine;
 use Valet\Facades\Configuration;
 use Valet\Facades\DevTools;
 use Valet\Facades\DnsMasq;
@@ -17,6 +19,7 @@ use Valet\Facades\Mysql;
 use Valet\Facades\Nginx;
 use Valet\Facades\Ngrok;
 use Valet\Facades\PhpFpm;
+use Valet\Facades\Releases;
 use Valet\Facades\Requirements;
 use Valet\Facades\Services;
 use Valet\Facades\Site;
@@ -283,25 +286,79 @@ if (is_dir(VALET_HOME_PATH)) {
     })->descriptions('Determine if this is the latest version of Valet');
 
     /**
-     * Determine if this is the latest release of Valet.
+     * Update Valet to the latest release, or to the version picked from the published ones.
      */
-    $app->command('update', function () use ($version) {
-        $script = dirname(__FILE__) . '/scripts/update.sh';
+    $app->command('update [release]', function (?string $release, InputInterface $input) use ($version) {
+        Interact::setInteractive($input->isInteractive());
 
-        if (Valet::onLatestVersion($version)) {
-            Writer::info('You have the latest version of Valet Linux+');
-            passthru($script);
+        $installed = $version;
+        $script = __DIR__ . '/scripts/update.sh';
+
+        try {
+            $releases = Releases::all();
+        } catch (VersionException $e) {
+            Writer::error($e->getMessage());
+
+            return 1;
+        }
+
+        if ($release !== null) {
+            $target = Releases::resolve($release, $releases);
+
+            if ($target === null) {
+                Writer::error(sprintf(
+                    'Version [%s] is not a published release of Valet Linux+. Available: %s.',
+                    $release,
+                    implode(', ', $releases)
+                ));
+
+                return 1;
+            }
         } else {
-            Writer::warn('There is a new release of Valet Linux+');
-            Writer::warn('Updating now...');
-            $latestVersion = Valet::getLatestVersion();
-            if ($latestVersion) {
-                passthru($script . " update $latestVersion");
-            } else {
-                passthru($script . ' update');
+            $options = Releases::upgradeOptions($installed, $releases);
+
+            if ($options === []) {
+                Writer::info('You have the latest version of Valet Linux+');
+                CommandLine::passthru($script); // Clean up cruft
+
+                return 0;
+            }
+
+            // Without a terminal the prompt answers with its default, which keeps `valet update` scriptable.
+            $choice = Interact::select(
+                label: 'Which version of Valet Linux+ do you want to install?',
+                options: $options,
+                default: \Valet\Releases::LATEST,
+                hint: "Currently installed: $installed",
+            );
+            $target = Releases::resolve($choice ?? \Valet\Releases::LATEST, $releases);
+
+            if ($target === null) {
+                Writer::error('Could not determine the version to install.');
+
+                return 1;
             }
         }
-    })->descriptions('Update Valet Linux+ and clean up cruft');
+
+        if (version_compare($target, $installed, '==')) {
+            Writer::info("Valet Linux+ $installed is already installed");
+            CommandLine::passthru($script); // Clean up cruft
+
+            return 0;
+        }
+
+        Writer::warn(sprintf(
+            '%s Valet Linux+ from %s to %s...',
+            version_compare($target, $installed, '<') ? 'Downgrading' : 'Updating',
+            $installed,
+            $target
+        ));
+        CommandLine::passthru($script . ' update ' . escapeshellarg($target));
+
+        return 0;
+    })->descriptions('Update Valet Linux+ to the latest or a chosen release and clean up cruft', [
+        'release' => 'The release to install: "latest", a minor like 2.3 (its newest patch) or an exact version like 2.3.0. Omit it to choose from a menu',
+    ]);
 
     /**
      * Get or set the domain currently being used by Valet.
