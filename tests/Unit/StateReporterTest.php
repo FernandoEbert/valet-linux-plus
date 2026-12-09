@@ -13,6 +13,7 @@ use Valet\Mysql;
 use Valet\PhpFpm;
 use Valet\Services;
 use Valet\Site;
+use Valet\SiteDriver;
 use Valet\SiteIsolate;
 use Valet\SiteLink;
 use Valet\SiteNginxOverride;
@@ -37,6 +38,7 @@ class StateReporterTest extends TestCase
     private SiteNginxOverride|MockInterface $nginxOverride;
     private Mysql|MockInterface $mysql;
     private Services|MockInterface $services;
+    private SiteDriver|MockInterface $siteDriver;
     private StateReporter $reporter;
 
     public function setUp(): void
@@ -57,6 +59,7 @@ class StateReporterTest extends TestCase
         $this->nginxOverride = Mockery::mock(SiteNginxOverride::class);
         $this->mysql = Mockery::mock(Mysql::class);
         $this->services = Mockery::mock(Services::class);
+        $this->siteDriver = Mockery::mock(SiteDriver::class);
 
         $this->reporter = new StateReporter(
             $this->config,
@@ -72,7 +75,8 @@ class StateReporterTest extends TestCase
             $this->siteIsolate,
             $this->nginxOverride,
             $this->mysql,
-            $this->services
+            $this->services,
+            $this->siteDriver
         );
 
         $this->config->shouldReceive('get')->with('domain', '')->andReturn('test');
@@ -113,6 +117,13 @@ class StateReporterTest extends TestCase
 
         $this->nginxOverride->shouldReceive('isActive')->with('shop.test')->andReturn(true);
         $this->nginxOverride->shouldReceive('isActive')->andReturn(false);
+
+        $this->siteDriver->shouldReceive('available')->andReturn([
+            ['id' => 'LaravelValetDriver', 'name' => 'Laravel', 'custom' => false],
+            ['id' => 'Specific\WordPressValetDriver', 'name' => 'WordPress', 'custom' => false],
+        ])->byDefault();
+        $this->siteDriver->shouldReceive('effective')->andReturn('LaravelValetDriver')->byDefault();
+        $this->siteDriver->shouldReceive('pinned')->andReturn(null)->byDefault();
 
         $this->pm->shouldReceive('getPhpFpmName')->andReturnUsing(fn (string $version) => "php{$version}-fpm");
         $this->pm->shouldReceive('packageName')->with('redis')->andReturn('redis-server');
@@ -161,6 +172,45 @@ class StateReporterTest extends TestCase
         $this->assertSame('proxy', $sites['mails']['type']);
         $this->assertNull($sites['mails']['path']);
         $this->assertSame('http://localhost:8025', $sites['mails']['proxy_host']);
+    }
+
+    /**
+     * @test
+     */
+    public function itWillReportTheDriverOfEachSite(): void
+    {
+        $this->sm->shouldReceive('isActive')->andReturn(true);
+        $this->siteDriver->shouldReceive('effective')
+            ->with('shop', '/home/user/projects/shop')
+            ->andReturn('Specific\WordPressValetDriver');
+        $this->siteDriver->shouldReceive('pinned')->with('shop')->andReturn('Specific\WordPressValetDriver');
+
+        $state = $this->reporter->state('2.6.0');
+        $sites = collect($state['sites'])->keyBy('name');
+
+        $this->assertSame(['LaravelValetDriver', 'Specific\WordPressValetDriver'], array_column($state['drivers'], 'id'));
+
+        $this->assertSame('LaravelValetDriver', $sites['blog']['driver']);
+        $this->assertNull($sites['blog']['pinned_driver']);
+
+        $this->assertSame('Specific\WordPressValetDriver', $sites['shop']['driver']);
+        $this->assertSame('Specific\WordPressValetDriver', $sites['shop']['pinned_driver']);
+
+        $this->assertNull($sites['mails']['driver']);
+        $this->assertNull($sites['mails']['pinned_driver']);
+    }
+
+    /**
+     * @test
+     */
+    public function itWillNotDetectDriversForTheServicesStatus(): void
+    {
+        $this->sm->shouldReceive('isActive')->andReturn(true);
+        $this->services->shouldReceive('isEnabled')->andReturn(false);
+        $this->siteDriver->shouldNotReceive('effective');
+        $this->siteDriver->shouldNotReceive('available');
+
+        $this->assertNotEmpty($this->reporter->enabledServices());
     }
 
     /**

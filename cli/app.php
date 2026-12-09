@@ -264,10 +264,14 @@ if (is_dir(VALET_HOME_PATH)) {
 
         $renderServices($state['services']);
 
-        Writer::table(['Site', 'Type', 'PHP', 'SSL', 'Path'], array_map(fn (array $site) => [
+        Writer::table(['Site', 'Type', 'PHP', 'Driver', 'SSL', 'Path'], array_map(fn (array $site) => [
             $site['url'],
             $site['type'],
             $site['php'] ?? '-',
+            ($site['driver'] ?? null) === null
+                ? '-'
+                : SiteDriver::name($site['driver'])
+                    . ($site['driver'] === ($site['pinned_driver'] ?? null) ? ' (pinned)' : ''),
             $site['secure'] ? '✓' : '✕',
             $site['path'] ?? $site['proxy_host'],
         ], $state['sites']));
