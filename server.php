@@ -41,6 +41,11 @@ $uri = Server::uriFromRequestUri($_SERVER['REQUEST_URI']);
 $siteName = $server->siteNameFromHttpHost($_SERVER['HTTP_HOST']);
 $valetSitePath = $server->sitePath($siteName);
 
+/**
+ * Driver pinned with `valet driver`. Read before realpath(), which drops the name of a linked site.
+ */
+$pinnedDriver = $valetSitePath === null ? null : $server->pinnedDriverFor($valetSitePath);
+
 if ($valetSitePath === null && is_null($valetSitePath = $server->defaultSitePath())) {
     Server::show404(Server::NOT_FOUND_SITE);
 }
@@ -48,9 +53,13 @@ if ($valetSitePath === null && is_null($valetSitePath = $server->defaultSitePath
 $valetSitePath = realpath($valetSitePath);
 
 /**
- * Find the appropriate Valet driver for the request.
+ * Find the appropriate Valet driver for the request: the pinned one, or the first that serves it.
  */
-$valetDriver = ValetDriver::assign($valetSitePath, $siteName, $uri);
+$valetDriver = $pinnedDriver === null ? null : ValetDriver::resolve($pinnedDriver);
+
+if (! $valetDriver) {
+    $valetDriver = ValetDriver::assign($valetSitePath, $siteName, $uri);
+}
 
 if (! $valetDriver) {
     Server::show404(Server::NOT_FOUND_DRIVER, $valetSitePath);

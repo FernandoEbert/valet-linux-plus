@@ -30,7 +30,8 @@ class StateReporter
         private SiteIsolate $siteIsolate,
         private SiteNginxOverride $nginxOverride,
         private Mysql $mysql,
-        private Services $services
+        private Services $services,
+        private SiteDriver $siteDriver
     ) {
     }
 
@@ -52,9 +53,32 @@ class StateReporter
             'https_port'     => $this->configString('https_port', '443'),
             'php'            => $this->php($globalPhp),
             'paths'          => array_values((array)$this->config->get('paths', [])),
-            'sites'          => $sites,
+            'sites'          => $this->withDrivers($sites),
             'services'       => $this->serviceStatuses($this->serviceUnits($globalPhp, $sites)),
+            'drivers'        => $this->siteDriver->available(),
         ];
+    }
+
+    /**
+     * Add the driver of each site. Kept out of sites(), so `valet status` does not pay for the detection.
+     * @param  array<int, array<string, mixed>> $sites
+     * @return array<int, array<string, mixed>>
+     */
+    private function withDrivers(array $sites): array
+    {
+        return array_map(function (array $site): array {
+            $name = $site['name'];
+            $path = $site['path'];
+
+            if (!\is_string($name) || !\is_string($path) || $site['type'] === 'proxy') {
+                return $site + ['driver' => null, 'pinned_driver' => null];
+            }
+
+            return $site + [
+                'driver'        => $this->siteDriver->effective($name, $path),
+                'pinned_driver' => $this->siteDriver->pinned($name),
+            ];
+        }, $sites);
     }
 
     /**

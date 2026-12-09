@@ -88,6 +88,30 @@ class Site
     }
 
     /**
+     * Get the name of the site served from a directory, null when Valet does not serve it.
+     * It differs from the folder name when the directory is linked under another name.
+     */
+    public function nameForDirectory(string $directory): ?string
+    {
+        $directory = $this->files->realpath($directory);
+        $servedSites = $this->servedSites();
+        $folder = basename($directory);
+
+        $served = $servedSites->get($folder);
+        if (\is_string($served) && $this->files->realpath($served) === $directory) {
+            return $folder;
+        }
+
+        foreach ($servedSites as $name => $path) {
+            if ($this->files->realpath($path) === $directory) {
+                return (string)$name;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * List of all sites served by valet (parked and linked), keyed by site name.
      * @return Collection<int|string, string>
      */
