@@ -172,4 +172,32 @@ class SiteTest extends TestCase
         $version = $this->site->phpRcVersion('test');
         $this->assertSame('8.2', $version);
     }
+
+    public static function directoryNameProvider(): array
+    {
+        return [
+            'parked under the folder name' => ['/parked/blog', 'blog'],
+            'linked under another name' => ['/projects/shop', 'store'],
+            'folder name served from another path' => ['/elsewhere/blog', null],
+            'not served' => ['/tmp/nothing', null],
+        ];
+    }
+
+    /**
+     * @test
+     * @dataProvider directoryNameProvider
+     */
+    public function itWillFindTheSiteServedFromADirectory(string $directory, ?string $expected): void
+    {
+        $this->config->shouldReceive('get')->with('paths', [])->andReturn(['/parked']);
+        $this->filesystem->shouldReceive('scandir')->with('/parked')->andReturn(['blog']);
+        $this->filesystem->shouldReceive('isDir')->with('/parked/blog')->andReturnTrue();
+        $this->filesystem->shouldReceive('scandir')->with(VALET_HOME_PATH . '/Sites')->andReturn(['store']);
+        $this->filesystem->shouldReceive('realpath')
+            ->with(VALET_HOME_PATH . '/Sites/store')
+            ->andReturn('/projects/shop');
+        $this->filesystem->shouldReceive('realpath')->andReturnUsing(fn (string $path): string => $path);
+
+        $this->assertSame($expected, $this->site->nameForDirectory($directory));
+    }
 }

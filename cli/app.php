@@ -23,6 +23,7 @@ use Valet\Facades\Releases;
 use Valet\Facades\Requirements;
 use Valet\Facades\Services;
 use Valet\Facades\Site;
+use Valet\Facades\SiteDriver;
 use Valet\Facades\SiteIsolate;
 use Valet\Facades\SiteLink;
 use Valet\Facades\SiteNginxOverride;
@@ -414,14 +415,139 @@ if (is_dir(VALET_HOME_PATH)) {
      * Determine which Valet driver the current directory is using.
      */
     $app->command('which', function () {
-        $driver = ValetDriver::assign(getcwd(), basename(getcwd()), '/');
+        $directory = (string)getcwd();
+        $site = Site::nameForDirectory($directory);
+
+        $pinned = $site === null ? null : SiteDriver::pinned($site);
+        $driver = $pinned === null ? null : ValetDriver::resolve($pinned);
+        $isPinned = $driver !== null;
+
+        $driver ??= ValetDriver::assign($directory, $site ?? basename($directory), '/');
 
         if ($driver) {
-            Writer::info('This site is served by [' . get_class($driver) . '].');
+            Writer::info(
+                'This site is served by [' . get_class($driver) . ']'
+                . ($isPinned ? ', pinned with `valet driver`.' : '.')
+            );
         } else {
             Writer::warn('Valet could not determine which driver to use for this site.');
         }
     })->descriptions('Determine which Valet driver serves the current working directory');
+
+    /**
+     * Pin the Valet driver that serves a site, instead of detecting it on every request.
+     */
+    $app->command('driver [driver] [--site=] [--auto]', function (
+        ?string $driver,
+        ?string $site,
+        bool $auto,
+        InputInterface $input
+    ) {
+        Interact::setInteractive($input->isInteractive());
+
+        if ($auto && $driver !== null) {
+            Writer::error('Pass a driver or --auto, not both.');
+
+            return 1;
+        }
+
+        $site = $site ?: Site::nameForDirectory((string)getcwd());
+        if ($site === null) {
+            Writer::error('The current directory is not served by Valet. Use --site to choose a site.');
+
+            return 1;
+        }
+
+        try {
+            $url = Site::getSiteUrl($site);
+        } catch (\DomainException $exception) { // @phpstan-ignore catch.neverThrown (thrown behind the facade)
+            Writer::error($exception->getMessage());
+
+            return 1;
+        }
+
+        $site = SiteDriver::siteName($url);
+        $pinned = SiteDriver::pinned($site);
+        $pinned = $pinned !== null && SiteDriver::isAvailable($pinned) ? $pinned : null;
+        $detected = SiteDriver::detected((string)Site::sitePath($url), $site);
+        $automatic = 'auto';
+
+        if (!$auto && $driver === null && Interact::isInteractive()) {
+            $options = [$automatic => 'Automatic detection'];
+            foreach (SiteDriver::available() as $available) {
+                $id = $available['id'];
+                $options[$id] = SiteDriver::label($id) . ($id === $detected ? ' (detected)' : '');
+            }
+
+            $hint = match (true) {
+                $pinned !== null   => sprintf('[%s] is pinned to %s.', $site, SiteDriver::label($pinned)),
+                $detected !== null => sprintf('[%s] is detected as %s.', $site, SiteDriver::label($detected)),
+                default            => '',
+            };
+
+            $driver = Interact::select(
+                label: 'Which driver should serve this site?',
+                options: $options,
+                default: $pinned ?? (isset($options[(string)$detected]) ? $detected : $automatic),
+                hint: $hint,
+            );
+            $auto = $driver === $automatic;
+        }
+
+        if ($auto) {
+            SiteDriver::unpin($site);
+            Writer::info(sprintf(
+                'The site [%s] now detects its driver automatically%s.',
+                $site,
+                $detected !== null ? ' (currently ' . SiteDriver::label($detected) . ')' : ''
+            ));
+
+            return 0;
+        }
+
+        if ($driver === null) {
+            $current = $pinned ?? $detected;
+
+            if ($current === null) {
+                Writer::warn(sprintf('Valet could not determine which driver to use for [%s].', $site));
+
+                return 0;
+            }
+
+            Writer::info(sprintf(
+                'The site [%s] is served by the %s driver (%s).',
+                $site,
+                SiteDriver::label($current),
+                $pinned !== null ? 'pinned' : 'detected automatically'
+            ));
+
+            return 0;
+        }
+
+        $id = SiteDriver::find($driver);
+        if ($id === null) {
+            Writer::error(sprintf(
+                'The [%s] driver does not exist. Available drivers: %s.',
+                $driver,
+                implode(', ', array_column(SiteDriver::available(), 'name'))
+            ));
+
+            return 1;
+        }
+
+        SiteDriver::pin($site, $id);
+        Writer::info(sprintf(
+            'The site [%s] is now served by the %s driver. Run `valet driver --auto` to detect it again.',
+            $site,
+            SiteDriver::label($id)
+        ));
+
+        return 0;
+    })->descriptions('Pin the Valet driver that serves a site (asks which one when no driver is given)', [
+        'driver'  => 'The driver to pin; e.g. wordpress, laravel or Specific\WordPressValetDriver',
+        '--site'  => 'Specify the site to change (e.g. if the site isn\'t linked as its directory name)',
+        '--auto'  => 'Remove the pin, so Valet detects the driver again',
+    ]);
 
     /**
      * Add the current working directory to paths configuration.
@@ -540,6 +666,8 @@ if (is_dir(VALET_HOME_PATH)) {
     $app->command('unlink [name]', function ($name) {
         $name = $name ?: basename(getcwd());
         SiteLink::unlink($name);
+        // A later link with the same name must not inherit the driver pinned to this project
+        SiteDriver::unpin($name);
 
         Writer::info('The [' . $name . '] symbolic link has been removed.');
     })->descriptions('Remove the specified Valet link');

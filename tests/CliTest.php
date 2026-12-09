@@ -18,6 +18,7 @@ use Valet\Ngrok;
 use Valet\PhpFpm;
 use Valet\Releases;
 use Valet\Site;
+use Valet\SiteDriver;
 use Valet\SiteIsolate;
 use Valet\SiteLink;
 use Valet\SiteProxy;
@@ -169,6 +170,313 @@ class CliTest extends TestCase
         $output = Writer::output();
 
         $this->assertStringContainsString('This site is served by [Valet\Drivers\BasicValetDriver]', $output->fetch());
+    }
+
+    /**
+     * @test
+     */
+    public function itWillReportThePinnedDriverInWhichCommand(): void
+    {
+        Writer::fake();
+
+        $site = Mockery::mock(Site::class);
+        $site->shouldReceive('nameForDirectory')->with(getcwd())->once()->andReturn('shop');
+        swap(Site::class, $site);
+
+        $siteDriver = Mockery::mock(SiteDriver::class);
+        $siteDriver->shouldReceive('pinned')->with('shop')->once()->andReturn('Specific\WordPressValetDriver');
+        swap(SiteDriver::class, $siteDriver);
+
+        $this->tester->run(['command' => 'which']);
+
+        $this->tester->assertCommandIsSuccessful();
+        $this->assertStringContainsString(
+            'This site is served by [Valet\Drivers\Specific\WordPressValetDriver], pinned with `valet driver`.',
+            $this->normalizedOutput()
+        );
+    }
+
+    /**
+     * @test
+     */
+    public function itWillPinTheDriverChosenInThePrompt(): void
+    {
+        Writer::fake();
+
+        $interact = Mockery::mock(Interact::class);
+        $interact->shouldReceive('setInteractive')->andReturnSelf();
+        $interact->shouldReceive('isInteractive')->andReturnTrue();
+        $interact->shouldReceive('select')
+            ->once()
+            ->withArgs(function (string $label, array $options, ?string $default, int $scroll = 10, string $hint = '') {
+                return array_keys($options) === ['auto', 'LaravelValetDriver', 'Specific\WordPressValetDriver']
+                    && $options['LaravelValetDriver'] === 'Laravel (detected)'
+                    && $default === 'LaravelValetDriver'
+                    && $hint === '[shop] is detected as Laravel.';
+            })
+            ->andReturn('Specific\WordPressValetDriver');
+        swap(Interact::class, $interact);
+
+        $site = Mockery::mock(Site::class);
+        $site->shouldReceive('nameForDirectory')->with(getcwd())->once()->andReturn('shop');
+        $site->shouldReceive('getSiteUrl')->with('shop')->andReturn('shop.test');
+        $site->shouldReceive('sitePath')->with('shop.test')->andReturn('/srv/shop');
+        swap(Site::class, $site);
+
+        $siteDriver = $this->mockSiteDriver(pinned: null, detected: 'LaravelValetDriver');
+        $siteDriver->shouldReceive('find')
+            ->with('Specific\WordPressValetDriver')
+            ->andReturn('Specific\WordPressValetDriver');
+        $siteDriver->shouldReceive('pin')->with('shop', 'Specific\WordPressValetDriver')->once();
+
+        $this->tester->run(['command' => 'driver']);
+
+        $this->tester->assertCommandIsSuccessful();
+        $this->assertStringContainsString(
+            'The site [shop] is now served by the WordPress driver.',
+            $this->normalizedOutput()
+        );
+    }
+
+    /**
+     * @test
+     */
+    public function itWillPreselectThePinnedDriverInThePrompt(): void
+    {
+        Writer::fake();
+
+        $interact = Mockery::mock(Interact::class);
+        $interact->shouldReceive('setInteractive')->andReturnSelf();
+        $interact->shouldReceive('isInteractive')->andReturnTrue();
+        $interact->shouldReceive('select')
+            ->once()
+            ->withArgs(function (string $label, array $options, ?string $default, int $scroll = 10, string $hint = '') {
+                return $default === 'Specific\WordPressValetDriver' && $hint === '[shop] is pinned to WordPress.';
+            })
+            ->andReturn('auto');
+        swap(Interact::class, $interact);
+
+        $this->mockServedSite();
+
+        $siteDriver = $this->mockSiteDriver(pinned: 'Specific\WordPressValetDriver', detected: 'LaravelValetDriver');
+        $siteDriver->shouldReceive('unpin')->with('shop')->once();
+        $siteDriver->shouldNotReceive('pin');
+
+        $this->tester->run(['command' => 'driver', '--site' => 'shop']);
+
+        $this->tester->assertCommandIsSuccessful();
+        $this->assertStringContainsString(
+            'The site [shop] now detects its driver automatically (currently Laravel).',
+            $this->normalizedOutput()
+        );
+    }
+
+    /**
+     * @test
+     */
+    public function itWillPinTheDriverGivenAsArgument(): void
+    {
+        Writer::fake();
+
+        $this->mockServedSite();
+
+        $siteDriver = $this->mockSiteDriver(pinned: null, detected: 'LaravelValetDriver');
+        $siteDriver->shouldReceive('find')->with('wordpress')->andReturn('Specific\WordPressValetDriver');
+        $siteDriver->shouldReceive('pin')->with('shop', 'Specific\WordPressValetDriver')->once();
+
+        $this->tester->run(['command' => 'driver', 'driver' => 'wordpress', '--site' => 'shop']);
+
+        $this->tester->assertCommandIsSuccessful();
+        $this->assertStringContainsString(
+            'The site [shop] is now served by the WordPress driver.',
+            $this->normalizedOutput()
+        );
+    }
+
+    /**
+     * @test
+     */
+    public function itWillRemoveThePinnedDriver(): void
+    {
+        Writer::fake();
+
+        $this->mockServedSite();
+
+        $siteDriver = $this->mockSiteDriver(pinned: 'Specific\WordPressValetDriver', detected: 'LaravelValetDriver');
+        $siteDriver->shouldReceive('unpin')->with('shop')->once();
+
+        $this->tester->run(['command' => 'driver', '--auto' => true, '--site' => 'shop']);
+
+        $this->tester->assertCommandIsSuccessful();
+        $this->assertStringContainsString(
+            'The site [shop] now detects its driver automatically (currently Laravel).',
+            $this->normalizedOutput()
+        );
+    }
+
+    /**
+     * @test
+     */
+    public function itWillShowTheCurrentDriverWithoutInteraction(): void
+    {
+        Writer::fake();
+
+        $this->mockServedSite();
+
+        $siteDriver = $this->mockSiteDriver(pinned: 'Specific\WordPressValetDriver', detected: 'LaravelValetDriver');
+        $siteDriver->shouldNotReceive('pin');
+        $siteDriver->shouldNotReceive('unpin');
+
+        $this->tester->run(['command' => 'driver', '--site' => 'shop']);
+
+        $this->tester->assertCommandIsSuccessful();
+        $this->assertStringContainsString(
+            'The site [shop] is served by the WordPress driver (pinned).',
+            $this->normalizedOutput()
+        );
+    }
+
+    /**
+     * @test
+     */
+    public function itWillRejectAnUnknownDriver(): void
+    {
+        Writer::fake();
+
+        $this->mockServedSite();
+
+        $siteDriver = $this->mockSiteDriver(pinned: null, detected: 'LaravelValetDriver');
+        $siteDriver->shouldReceive('find')->with('nope')->andReturnNull();
+        $siteDriver->shouldNotReceive('pin');
+
+        $this->tester->run(['command' => 'driver', 'driver' => 'nope', '--site' => 'shop']);
+
+        $this->assertSame(1, $this->tester->getStatusCode());
+        $this->assertStringContainsString(
+            'The [nope] driver does not exist. Available drivers: Laravel, WordPress.',
+            $this->normalizedOutput()
+        );
+    }
+
+    /**
+     * @test
+     */
+    public function itWillRejectADriverTogetherWithAuto(): void
+    {
+        Writer::fake();
+
+        $this->tester->run(['command' => 'driver', 'driver' => 'laravel', '--auto' => true]);
+
+        $this->assertSame(1, $this->tester->getStatusCode());
+        $this->assertStringContainsString('Pass a driver or --auto, not both.', $this->normalizedOutput());
+    }
+
+    /**
+     * @test
+     */
+    public function itWillNotPinADriverOutsideAServedDirectory(): void
+    {
+        Writer::fake();
+
+        $site = Mockery::mock(Site::class);
+        $site->shouldReceive('nameForDirectory')->with(getcwd())->once()->andReturnNull();
+        swap(Site::class, $site);
+
+        $siteDriver = Mockery::mock(SiteDriver::class);
+        $siteDriver->shouldNotReceive('pin');
+        swap(SiteDriver::class, $siteDriver);
+
+        $this->tester->run(['command' => 'driver', 'driver' => 'laravel']);
+
+        $this->assertSame(1, $this->tester->getStatusCode());
+        $this->assertStringContainsString(
+            'The current directory is not served by Valet. Use --site to choose a site.',
+            $this->normalizedOutput()
+        );
+    }
+
+    /**
+     * @test
+     */
+    public function itWillNotPinADriverToAnUnknownSite(): void
+    {
+        Writer::fake();
+
+        $site = Mockery::mock(Site::class);
+        $site->shouldReceive('getSiteUrl')
+            ->with('ghost')
+            ->andThrow(new \DomainException("The [ghost] site could not be found in Valet's site list."));
+        swap(Site::class, $site);
+
+        $siteDriver = Mockery::mock(SiteDriver::class);
+        $siteDriver->shouldNotReceive('pin');
+        swap(SiteDriver::class, $siteDriver);
+
+        $this->tester->run(['command' => 'driver', 'driver' => 'laravel', '--site' => 'ghost']);
+
+        $this->assertSame(1, $this->tester->getStatusCode());
+        $this->assertStringContainsString('The [ghost] site could not be found', $this->normalizedOutput());
+    }
+
+    /**
+     * @test
+     */
+    public function itWillRemoveThePinnedDriverOnUnlink(): void
+    {
+        Writer::fake();
+
+        $siteLink = Mockery::mock(SiteLink::class);
+        $siteLink->shouldReceive('unlink')->with('shop')->once();
+        swap(SiteLink::class, $siteLink);
+
+        $siteDriver = Mockery::mock(SiteDriver::class);
+        $siteDriver->shouldReceive('unpin')->with('shop')->once();
+        swap(SiteDriver::class, $siteDriver);
+
+        $this->tester->run(['command' => 'unlink', 'name' => 'shop']);
+
+        $this->tester->assertCommandIsSuccessful();
+    }
+
+    private function mockServedSite(): void
+    {
+        $site = Mockery::mock(Site::class);
+        $site->shouldReceive('getSiteUrl')->with('shop')->andReturn('shop.test');
+        $site->shouldReceive('sitePath')->with('shop.test')->andReturn('/srv/shop');
+        swap(Site::class, $site);
+    }
+
+    private function mockSiteDriver(?string $pinned, ?string $detected): SiteDriver|Mockery\MockInterface
+    {
+        $labels = [
+            'LaravelValetDriver' => 'Laravel',
+            'Specific\WordPressValetDriver' => 'WordPress',
+        ];
+
+        $siteDriver = Mockery::mock(SiteDriver::class);
+        $siteDriver->shouldReceive('siteName')->with('shop.test')->andReturn('shop');
+        $siteDriver->shouldReceive('pinned')->with('shop')->andReturn($pinned);
+        $siteDriver->shouldReceive('isAvailable')->andReturnUsing(fn (string $driver) => isset($labels[$driver]));
+        $siteDriver->shouldReceive('detected')->with('/srv/shop', 'shop')->andReturn($detected);
+        $siteDriver->shouldReceive('label')->andReturnUsing(fn (string $driver) => $labels[$driver]);
+        $siteDriver->shouldReceive('available')->andReturn([
+            ['id' => 'LaravelValetDriver', 'name' => 'Laravel', 'custom' => false],
+            ['id' => 'Specific\WordPressValetDriver', 'name' => 'WordPress', 'custom' => false],
+        ]);
+        swap(SiteDriver::class, $siteDriver);
+
+        return $siteDriver;
+    }
+
+    /**
+     * Writer wraps long lines, so collapse the whitespace before asserting on a message.
+     */
+    private function normalizedOutput(): string
+    {
+        /** @var BufferedOutput $output */
+        $output = Writer::output();
+
+        return (string)preg_replace('/\s+/', ' ', $output->fetch());
     }
 
     public function parkedDirectoryProvider(): array
