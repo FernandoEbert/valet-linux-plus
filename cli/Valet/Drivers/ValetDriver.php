@@ -67,6 +67,34 @@ abstract class ValetDriver
     }
 
     /**
+     * Get the driver pinned to a site with `valet driver`, if it still exists.
+     *
+     * $driver is the identifier used by the queue in assign(): "LaravelValetDriver",
+     * "Specific\WordPressValetDriver" or "Custom\SampleValetDriver".
+     */
+    public static function resolve(string $driver): ?ValetDriver
+    {
+        if (!preg_match('/^(?:(Specific|Custom)\\\\)?[A-Za-z0-9_]+ValetDriver$/', $driver, $matches)) {
+            return null;
+        }
+
+        // Custom drivers may extend the specific ones, so these are always loaded
+        static::specificDrivers();
+
+        if (isset($matches[1]) && $matches[1] === 'Custom') {
+            static::customDrivers();
+        }
+
+        $className = "Valet\Drivers\\{$driver}";
+
+        if (!class_exists($className) || !is_subclass_of($className, self::class)) {
+            return null;
+        }
+
+        return new $className();
+    }
+
+    /**
      * Get the custom driver class from the site path, if one exists.
      */
     public static function customSiteDriver(string $sitePath): ?string

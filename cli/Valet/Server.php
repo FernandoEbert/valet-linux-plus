@@ -232,6 +232,26 @@ class Server
     }
 
     /**
+     * Get the driver pinned with `valet driver` to the site served from the given path.
+     *
+     * Expects the path returned by sitePath() (before realpath), as its last segment is the site name.
+     */
+    public function pinnedDriverFor(string $sitePath): ?string
+    {
+        $siteName = basename($sitePath);
+
+        if (!isset($this->config['site_drivers']) || !is_array($this->config['site_drivers'])) {
+            return null;
+        }
+
+        if (!isset($this->config['site_drivers'][$siteName]) || !is_string($this->config['site_drivers'][$siteName])) {
+            return null;
+        }
+
+        return $this->config['site_drivers'][$siteName];
+    }
+
+    /**
      * Return the default site path for uncaught URLs, if it's set.
      */
     public function defaultSitePath(): ?string

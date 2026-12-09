@@ -28,4 +28,26 @@ class ServerTest extends TestCase
     {
         $this->assertSame($expected, Server::normalizeNotFoundReason($reason));
     }
+
+    public static function pinnedDriverProvider(): array
+    {
+        $pins = ['site_drivers' => ['shop' => 'Specific\WordPressValetDriver', 'broken' => ['nope']]];
+
+        return [
+            'pinned site' => [$pins, '/home/user/.config/valet/Sites/shop', 'Specific\WordPressValetDriver'],
+            'site without pin' => [$pins, '/home/user/sites/blog', null],
+            'invalid pin' => [$pins, '/home/user/sites/broken', null],
+            'no pins at all' => [[], '/home/user/sites/shop', null],
+            'pins of the wrong type' => [['site_drivers' => 'shop'], '/home/user/sites/shop', null],
+        ];
+    }
+
+    /**
+     * @dataProvider pinnedDriverProvider
+     */
+    #[DataProvider('pinnedDriverProvider')]
+    public function testPinnedDriverFor(array $config, string $sitePath, ?string $expected): void
+    {
+        $this->assertSame($expected, (new Server($config))->pinnedDriverFor($sitePath));
+    }
 }
