@@ -57,6 +57,27 @@ class PackageKit implements PackageManager
     }
 
     /**
+     * Determine if the given package is installed or can be installed from the configured repositories.
+     */
+    public function available(string $package): bool
+    {
+        if ($this->installed($package)) {
+            return true;
+        }
+
+        $available = true;
+        $this->cli->run(\sprintf(
+            'LC_ALL=C pkcon resolve %s 2>/dev/null | grep -Eq %s',
+            escapeshellarg($package),
+            escapeshellarg('(Available|Installed)[[:space:]]+'.preg_quote($package).'-')
+        ), function () use (&$available) {
+            $available = false;
+        });
+
+        return $available;
+    }
+
+    /**
      * Ensure that the given package is installed.
      */
     public function ensureInstalled(string $package): void

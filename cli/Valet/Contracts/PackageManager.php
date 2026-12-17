@@ -10,6 +10,11 @@ interface PackageManager
     public function installed(string $package): bool;
 
     /**
+     * Determine if the given package is installed or can be installed from the configured repositories.
+     */
+    public function available(string $package): bool;
+
+    /**
      * Ensure that the given package is installed.
      */
     public function ensureInstalled(string $package): void;
