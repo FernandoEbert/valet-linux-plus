@@ -46,44 +46,37 @@ class DevTools
     }
 
     /**
+     * First executable of the service that is not ignored: every match on the PATH, then `locate`.
+     * Checking every PATH match keeps a wrapper found first (Valet's `/usr/local/bin/php` helper)
+     * from hiding the real binary behind it when `locate` is not installed.
      * @param string[] $ignoredServices
      */
     public function getBin(string $service, array $ignoredServices = []): false|string
     {
-        $bin = $this->getService($service);
+        return $this->firstAllowed($this->getService($service), $ignoredServices)
+            ?? $this->firstAllowed($this->getServiceByLocate("bin/$service"), $ignoredServices)
+            ?? false;
+    }
 
-        $bin = trim($bin, "\n");
-        if (count($ignoredServices) && in_array($bin, $ignoredServices)) {
-            $bin = null;
+    /**
+     * First path listed in a command output that is not ignored.
+     * @param string[] $ignoredServices
+     */
+    private function firstAllowed(false|string $output, array $ignoredServices): ?string
+    {
+        if ($output === false) {
+            return null;
         }
 
-        if (!$bin) {
-            $bin = $this->getServiceByLocate("bin/$service");
-        }
+        foreach (preg_split('/\R/', $output) ?: [] as $line) {
+            $bin = trim((string)preg_replace('/\s\s+/', ' ', $line));
 
-        if (!$bin) {
-            return false;
-        }
-
-        $bin = trim($bin, "\n");
-        /** @var string[] $bins */
-        $bins = preg_split('/\n/', $bin);
-        $servicePath = null;
-        foreach ($bins as $bin) {
-            if ((count($ignoredServices) && !in_array($bin, $ignoredServices))
-                || !count($ignoredServices)
-            ) {
-                $servicePath = $bin;
-                break;
+            if ($bin !== '' && !in_array($bin, $ignoredServices, true)) {
+                return $bin;
             }
         }
-        if ($servicePath !== null) {
-            /** @var string $servicePath */
-            $servicePath = preg_replace('/\s\s+/', ' ', $servicePath);
-            return trim($servicePath);
-        }
 
-        return false;
+        return null;
     }
 
     public function run(string $folder, string $service): void
@@ -104,13 +97,14 @@ class DevTools
     }
 
     /**
+     * Every match of the service on the PATH, in PATH order.
      * @return false|string
      */
     private function getService(string $service)
     {
         try {
             return $this->cli->run(
-                "which $service",
+                "which -a $service",
                 function () {
                     throw new DomainException('Service not available');
                 }
