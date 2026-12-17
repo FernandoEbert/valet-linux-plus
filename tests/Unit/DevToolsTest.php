@@ -49,7 +49,7 @@ class DevToolsTest extends TestCase
             ->shouldReceive('run')
             ->once()
             ->andReturnUsing(function ($path, $callback) use ($service) {
-                $this->assertSame('which ' . $service, $path);
+                $this->assertSame('which -a ' . $service, $path);
                 return '/path/to/bin/service_name';
             });
 
@@ -69,7 +69,7 @@ class DevToolsTest extends TestCase
             ->shouldReceive('run')
             ->once()
             ->andReturnUsing(function ($path, $callback) use ($service) {
-                $this->assertSame('which ' . $service, $path);
+                $this->assertSame('which -a ' . $service, $path);
                 $callback(1, '');
             });
 
@@ -98,7 +98,7 @@ class DevToolsTest extends TestCase
             ->shouldReceive('run')
             ->once()
             ->andReturnUsing(function ($path, $callback) use ($service) {
-                $this->assertSame('which ' . $service, $path);
+                $this->assertSame('which -a ' . $service, $path);
                 return '/path/to/bin/service_name';
             });
 
@@ -118,6 +118,25 @@ class DevToolsTest extends TestCase
     /**
      * @test
      */
+    public function itWillSkipAnExcludedBinFoundFirstOnThePathWithoutUsingLocate(): void
+    {
+        // Valet's php helper in /usr/local/bin comes before /usr/bin on a default PATH.
+        $this->commandLine
+            ->shouldReceive('run')
+            ->once()
+            ->andReturnUsing(function ($path, $callback) {
+                $this->assertSame('which -a php', $path);
+                return "/usr/local/bin/php\n/usr/bin/php\n/bin/php\n";
+            });
+
+        $binPath = $this->devTools->getBin('php', ['/usr/local/bin/php']);
+
+        $this->assertSame('/usr/bin/php', $binPath);
+    }
+
+    /**
+     * @test
+     */
     public function itWillGetBinForGivenServiceAndExcludeGivenServiceByLocateCommand(): void
     {
         $service = 'service_name';
@@ -127,7 +146,7 @@ class DevToolsTest extends TestCase
             ->shouldReceive('run')
             ->once()
             ->andReturnUsing(function ($path, $callback) use ($service) {
-                $this->assertSame('which ' . $service, $path);
+                $this->assertSame('which -a ' . $service, $path);
                 $callback(1, '');
             });
 
@@ -155,7 +174,7 @@ class DevToolsTest extends TestCase
             ->shouldReceive('run')
             ->once()
             ->andReturnUsing(function ($path, $callback) use ($service) {
-                $this->assertSame('which ' . $service, $path);
+                $this->assertSame('which -a ' . $service, $path);
                 return '/path/to/bin/service_name';
             });
 
@@ -179,7 +198,7 @@ class DevToolsTest extends TestCase
             ->shouldReceive('run')
             ->once()
             ->andReturnUsing(function ($path, $callback) use ($service) {
-                $this->assertSame('which ' . $service, $path);
+                $this->assertSame('which -a ' . $service, $path);
                 $callback(1, '');
             });
 
