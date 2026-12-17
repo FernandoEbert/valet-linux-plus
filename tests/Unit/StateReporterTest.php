@@ -20,6 +20,7 @@ use Valet\SiteNginxOverride;
 use Valet\SiteProxy;
 use Valet\SiteSecure;
 use Valet\StateReporter;
+use Valet\SupervisorJobs;
 use Valet\Tests\TestCase;
 
 class StateReporterTest extends TestCase
@@ -39,6 +40,7 @@ class StateReporterTest extends TestCase
     private Mysql|MockInterface $mysql;
     private Services|MockInterface $services;
     private SiteDriver|MockInterface $siteDriver;
+    private SupervisorJobs|MockInterface $supervisorJobs;
     private StateReporter $reporter;
 
     public function setUp(): void
@@ -60,6 +62,7 @@ class StateReporterTest extends TestCase
         $this->mysql = Mockery::mock(Mysql::class);
         $this->services = Mockery::mock(Services::class);
         $this->siteDriver = Mockery::mock(SiteDriver::class);
+        $this->supervisorJobs = Mockery::mock(SupervisorJobs::class);
 
         $this->reporter = new StateReporter(
             $this->config,
@@ -76,7 +79,8 @@ class StateReporterTest extends TestCase
             $this->nginxOverride,
             $this->mysql,
             $this->services,
-            $this->siteDriver
+            $this->siteDriver,
+            $this->supervisorJobs
         );
 
         $this->config->shouldReceive('get')->with('domain', '')->andReturn('test');
@@ -128,6 +132,7 @@ class StateReporterTest extends TestCase
         $this->pm->shouldReceive('getPhpFpmName')->andReturnUsing(fn (string $version) => "php{$version}-fpm");
         $this->pm->shouldReceive('packageName')->with('redis')->andReturn('redis-server');
         $this->mysql->shouldReceive('serviceName')->andReturn('mariadb');
+        $this->services->shouldReceive('isEnabled')->with('supervisor')->andReturn(false)->byDefault();
     }
 
     /**
@@ -247,9 +252,10 @@ class StateReporterTest extends TestCase
         $services = collect($this->reporter->state('2.2.0')['services'])->keyBy('name');
 
         $this->assertSame(
-            ['nginx', 'dnsmasq', 'php7.4', 'php8.3', 'mysql', 'redis', 'mailpit'],
+            ['nginx', 'dnsmasq', 'php7.4', 'php8.3', 'mysql', 'redis', 'mailpit', 'supervisor'],
             $services->keys()->all()
         );
+        $this->assertSame('valet-supervisor', $services['supervisor']['unit']);
         $this->assertFalse($services['nginx']['active']);
         $this->assertNull($services['redis']['active']);
         $this->assertTrue($services['php7.4']['active']);
@@ -273,12 +279,57 @@ class StateReporterTest extends TestCase
         $services = collect($this->reporter->enabledServices())->keyBy('name');
 
         $this->assertSame(
-            ['nginx', 'dnsmasq', 'php7.4', 'php8.3', 'redis', 'mailpit'],
+            ['nginx', 'dnsmasq', 'php7.4', 'php8.3', 'redis', 'mailpit', 'supervisor'],
             $services->keys()->all()
         );
         $this->assertTrue($services['php7.4']['active']);
         $this->assertFalse($services['php8.3']['active']);
         $this->assertNull($services['redis']['active']);
         $this->assertSame('redis-server', $services['redis']['unit']);
+    }
+
+    /**
+     * @test
+     */
+    public function itWillReportSupervisorAsDisabledByDefault(): void
+    {
+        $this->sm->shouldReceive('isActive')->andReturn(true);
+        $this->supervisorJobs->shouldNotReceive('report');
+
+        $this->assertSame(
+            ['enabled' => false, 'active' => null, 'jobs' => []],
+            $this->reporter->state('2.7.0')['supervisor']
+        );
+    }
+
+    /**
+     * @test
+     */
+    public function itWillReportTheSupervisorJobsWhenEnabled(): void
+    {
+        $this->sm->shouldReceive('isActive')->andReturn(true);
+        $this->services->shouldReceive('isEnabled')->with('supervisor')->andReturn(true);
+        $job = ['name' => 'shop-horizon', 'state' => 'RUNNING', 'running' => 1, 'numprocs' => 1];
+        $this->supervisorJobs->shouldReceive('report')->once()->withNoArgs()->andReturn(['active' => true, 'jobs' => [$job]]);
+
+        $this->assertSame(
+            ['enabled' => true, 'active' => true, 'jobs' => [$job]],
+            $this->reporter->state('2.7.0')['supervisor']
+        );
+    }
+
+    /**
+     * @test
+     */
+    public function itWillKeepTheSnapshotWhenTheSupervisorJobsCannotBeRead(): void
+    {
+        $this->sm->shouldReceive('isActive')->andReturn(true);
+        $this->services->shouldReceive('isEnabled')->with('supervisor')->andReturn(true);
+        $this->supervisorJobs->shouldReceive('report')->andThrow(new \DomainException('invalid JSON'));
+
+        $state = $this->reporter->state('2.7.0');
+
+        $this->assertSame(['enabled' => true, 'active' => null, 'jobs' => []], $state['supervisor']);
+        $this->assertNotEmpty($state['sites']);
     }
 }
