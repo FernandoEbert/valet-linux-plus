@@ -1,0 +1,15 @@
+[Unit]
+Description=Valet Linux+ Supervisor
+After=network.target
+
+[Service]
+User=VALET_USER
+Group=VALET_GROUP
+ExecStart=SUPERVISORD_BIN -n -c "VALET_SUPERVISOR_PATH/supervisord.conf"
+Environment=PYTHONWARNINGS=ignore
+KillMode=mixed
+TimeoutStopSec=90
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

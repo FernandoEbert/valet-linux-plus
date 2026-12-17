@@ -31,7 +31,8 @@ class StateReporter
         private SiteNginxOverride $nginxOverride,
         private Mysql $mysql,
         private Services $services,
-        private SiteDriver $siteDriver
+        private SiteDriver $siteDriver,
+        private SupervisorJobs $supervisorJobs
     ) {
     }
 
@@ -56,7 +57,28 @@ class StateReporter
             'sites'          => $this->withDrivers($sites),
             'services'       => $this->serviceStatuses($this->serviceUnits($globalPhp, $sites)),
             'drivers'        => $this->siteDriver->available(),
+            'supervisor'     => $this->supervisor(),
         ];
+    }
+
+    /**
+     * Valet's Supervisor and its jobs (without processes, which `valet supervisor --json` reports).
+     * @return array{enabled: bool, active: bool|null, jobs: list<array<string, mixed>>}
+     */
+    private function supervisor(): array
+    {
+        if (!$this->services->isEnabled('supervisor')) {
+            return ['enabled' => false, 'active' => null, 'jobs' => []];
+        }
+
+        try {
+            $report = $this->supervisorJobs->report();
+        } catch (\DomainException) {
+            // An unreadable jobs.json must not break the whole snapshot.
+            return ['enabled' => true, 'active' => null, 'jobs' => []];
+        }
+
+        return ['enabled' => true, 'active' => $report['active'], 'jobs' => $report['jobs']];
     }
 
     /**
@@ -198,9 +220,10 @@ class StateReporter
         ])->merge(
             $phpVersions->mapWithKeys(fn (string $version) => ['php' . $version => $this->pm->getPhpFpmName($version)])
         )->merge([
-            'mysql'   => $this->mysql->serviceName(),
-            'redis'   => $this->pm->packageName('redis'),
-            'mailpit' => 'mailpit',
+            'mysql'      => $this->mysql->serviceName(),
+            'redis'      => $this->pm->packageName('redis'),
+            'mailpit'    => 'mailpit',
+            'supervisor' => Supervisor::SERVICE_NAME,
         ]);
     }
 

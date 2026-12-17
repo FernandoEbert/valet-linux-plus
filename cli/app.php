@@ -30,6 +30,8 @@ use Valet\Facades\SiteNginxOverride;
 use Valet\Facades\SiteProxy;
 use Valet\Facades\SiteSecure;
 use Valet\Facades\StateReporter;
+use Valet\Facades\Supervisor;
+use Valet\Facades\SupervisorJobs;
 use Valet\Facades\Valet;
 use Valet\Facades\ValetRedis;
 
@@ -78,15 +80,31 @@ $app->command('install [--ignore-selinux] [--mariadb] [--services=]', function (
     $installedEngine = Mysql::installedEngine();
     $forcesMariaDB = Mysql::forcesMariaDB();
 
+    // Supervisor is not packaged everywhere (Solus) or needs an extra repository (EPEL on RHEL and its rebuilds).
+    $unavailable = Supervisor::isAvailable() ? [] : ['supervisor'];
+    if ($unavailable !== [] && ($reason = Supervisor::unavailableReason()) !== null) {
+        Writer::warn($reason);
+    }
+    $installOptions = Services::installOptions($forcesMariaDB, $unavailable);
+
     $optional = $services !== null
         ? Services::parseList($services)
         : Interact::multiselect(
             label: 'Which optional services do you want to install? (Nginx, PHP-FPM and DnsMasq are always installed)',
-            options: Services::installOptions($forcesMariaDB),
-            default: Services::installDefaults($installedEngine, $forcesMariaDB),
+            options: $installOptions,
+            default: array_values(array_intersect(
+                Services::installDefaults($installedEngine, $forcesMariaDB),
+                array_keys($installOptions)
+            )),
             exclusive: \Valet\Services::EXCLUSIVE,
             hint: 'Space toggles an option. MySQL and MariaDB are mutually exclusive.',
         );
+
+    if (in_array('supervisor', $optional, true) && $unavailable !== []) {
+        Writer::error(Supervisor::unavailableReason() ?? 'Supervisor is not packaged for this distribution.');
+
+        return 1;
+    }
 
     if ($unknown = Services::unknown($optional)) {
         Writer::error(sprintf(
@@ -135,6 +153,18 @@ $app->command('install [--ignore-selinux] [--mariadb] [--services=]', function (
         ValetRedis::install();
     }
 
+    if (in_array('supervisor', $optional, true)) {
+        try {
+            Supervisor::install();
+        } catch (\DomainException $exception) { // @phpstan-ignore catch.neverThrown (thrown behind the facade)
+            Writer::error('Supervisor was not installed: ' . $exception->getMessage());
+            $optional = Services::setEnabledOptional(array_diff($optional, ['supervisor']));
+        }
+    } else {
+        // Deselected: stop and remove the service; the jobs stay for a later install.
+        Supervisor::uninstall();
+    }
+
     Nginx::restart();
 
     if ($engine !== null) {
@@ -160,7 +190,7 @@ $app->command('install [--ignore-selinux] [--mariadb] [--services=]', function (
 })->descriptions('Install the Valet services', [
     '--ignore-selinux' => 'Skip SELinux checks',
     '--mariadb'        => 'Install MariaDB instead of MySQL (implies the database service)',
-    '--services'       => 'Comma separated optional services to install, skipping the prompt (mailpit,mysql|mariadb,redis,ngrok); empty for none',
+    '--services'       => 'Comma separated optional services to install, skipping the prompt (mailpit,mysql|mariadb,redis,ngrok,supervisor); empty for none',
 ]);
 
 /**
@@ -214,11 +244,73 @@ if (is_dir(VALET_HOME_PATH)) {
         PhpFpm::uninstall();
         DnsMasq::uninstall();
         Mailpit::uninstall();
+        Supervisor::uninstall();
         Configuration::uninstall();
         Valet::uninstall();
 
         Writer::info('Valet has been uninstalled.');
     })->descriptions('Uninstall the Valet services');
+
+    /**
+     * Stop a `supervisor:*` command when Supervisor was not enabled through `valet install`.
+     */
+    $supervisorEnabled = static function (): bool {
+        if (Services::isEnabled('supervisor') && Supervisor::isInstalled()) {
+            return true;
+        }
+
+        Writer::error(sprintf(
+            'Supervisor is not enabled. Run `valet install` and select it, or `valet install --services=%s`.',
+            implode(',', array_unique([...Services::enabledOptional(), 'supervisor']))
+        ));
+
+        return false;
+    };
+
+    /**
+     * Render the Supervisor jobs again after the PHP of a site or the global version changed:
+     * `update` restarts only the jobs whose PHP binary changed.
+     */
+    $refreshSupervisorJobs = static function (): void {
+        if (!Services::isEnabled('supervisor') || !Supervisor::isInstalled()) {
+            return;
+        }
+
+        try {
+            $result = SupervisorJobs::apply();
+        } catch (\DomainException $exception) { // @phpstan-ignore catch.neverThrown (thrown behind the facade)
+            Writer::warn($exception->getMessage());
+
+            return;
+        }
+
+        if ($result['changed'] !== []) {
+            Writer::info(sprintf('Supervisor job(s) updated for the new PHP version: %s.', implode(', ', $result['changed'])));
+        }
+
+        foreach ($result['errors'] as $name => $error) {
+            Writer::warn(sprintf('The Supervisor job [%s] was not updated: %s', $name, $error));
+        }
+    };
+
+    /**
+     * Warn about Supervisor jobs left running in a directory that Valet no longer serves.
+     */
+    $warnSupervisorJobsInside = static function (string $path): void {
+        try {
+            $jobs = SupervisorJobs::inside($path);
+        } catch (\DomainException) { // @phpstan-ignore catch.neverThrown (thrown behind the facade)
+            return;
+        }
+
+        if ($jobs !== []) {
+            Writer::warn(sprintf(
+                'The Supervisor job(s) [%s] run inside [%s] and keep running. Remove them with `valet supervisor:remove <job>`.',
+                implode(', ', $jobs),
+                $path
+            ));
+        }
+    };
 
     /**
      * Render the services table shared by `status` and `state`.
@@ -583,9 +675,10 @@ if (is_dir(VALET_HOME_PATH)) {
     /**
      * Remove the current working directory from paths configuration.
      */
-    $app->command('forget [path]', function ($path = null) {
+    $app->command('forget [path]', function ($path = null) use ($warnSupervisorJobsInside) {
         $path = $path ?: getcwd();
         Configuration::removePath($path);
+        $warnSupervisorJobsInside((string)(realpath((string)$path) ?: $path));
 
         Writer::info("The [$path] directory has been removed from Valet's paths.");
     })->descriptions('Remove the current working (or specified) directory from Valet\'s list of paths');
@@ -667,9 +760,13 @@ if (is_dir(VALET_HOME_PATH)) {
     /**
      * Unlink a link from the Valet links directory.
      */
-    $app->command('unlink [name]', function ($name) {
+    $app->command('unlink [name]', function ($name) use ($warnSupervisorJobsInside) {
         $name = $name ?: basename(getcwd());
+        $path = Site::sitePath($name);
         SiteLink::unlink($name);
+        if ($path !== null) {
+            $warnSupervisorJobsInside($path);
+        }
         // A later link with the same name must not inherit the driver pinned to this project
         SiteDriver::unpin($name);
 
@@ -796,7 +893,7 @@ if (is_dir(VALET_HOME_PATH)) {
         $preferredVersion = null,
         $updateCli = null,
         $ignoreExt = null
-    ) {
+    ) use ($refreshSupervisorJobs) {
         $preferredVersion = PhpFpm::normalizePhpVersion($preferredVersion);
         $isValid = PhpFpm::validateVersion($preferredVersion);
         if (!$isValid) {
@@ -818,6 +915,7 @@ if (is_dir(VALET_HOME_PATH)) {
 
         PhpFpm::switchVersion($preferredVersion, $updateCli, $ignoreExt);
         Writer::info(sprintf('PHP version successfully changed to [%s]', $preferredVersion));
+        $refreshSupervisorJobs();
     })->descriptions(
         sprintf(
             'Set the PHP version to use, enter "default" or leave empty to use version: %s',
@@ -987,7 +1085,7 @@ if (is_dir(VALET_HOME_PATH)) {
         ?string $site,
         bool $secure,
         InputInterface $input
-    ) {
+    ) use ($refreshSupervisorJobs) {
         Interact::setInteractive($input->isInteractive());
         $currentSite = $site ?: basename((string)getcwd());
 
@@ -1041,6 +1139,8 @@ if (is_dir(VALET_HOME_PATH)) {
                 Writer::info(sprintf('The site [%s] is now using %s.', $siteName, $phpVersion));
             }
         }
+
+        $refreshSupervisorJobs();
     })->descriptions('Change the version of PHP used by Valet to serve the current working directory', [
         'phpVersion' => 'The PHP version you want to use; e.g php@8.1',
         '--site'       => 'Specify the site to isolate (e.g. if the site isn\'t linked as its directory name)',
@@ -1050,7 +1150,7 @@ if (is_dir(VALET_HOME_PATH)) {
     /**
      * Allow the user to un-do specifying the version of PHP Valet uses to serve the current site.
      */
-    $app->command('unisolate [--site=]', function ($site = null) {
+    $app->command('unisolate [--site=]', function ($site = null) use ($refreshSupervisorJobs) {
         if (!$site) {
             $site = basename((string)getcwd());
         }
@@ -1058,6 +1158,7 @@ if (is_dir(VALET_HOME_PATH)) {
         SiteIsolate::unIsolateDirectory($site);
 
         Writer::info(sprintf('The site [%s] is now using the default PHP version.', $site));
+        $refreshSupervisorJobs();
     })->descriptions('Stop customizing the version of PHP used by Valet to serve the current working directory', [
         '--site' => 'Specify the site to un-isolate (e.g. if the site isn\'t linked as its directory name)',
     ]);
@@ -1111,6 +1212,577 @@ if (is_dir(VALET_HOME_PATH)) {
         'command' => "Composer command to run with isolated site's PHP executable",
         '--site'  => 'Specify the site to use to get the PHP version',
     ]);
+
+    /**
+     * The command given to `supervisor:new` / `supervisor:edit`: a single argument is taken as is (a quoted
+     * command), several are joined, quoting the ones with spaces or shell characters.
+     * @param array<int, string> $words
+     */
+    $joinSupervisorCommand = static function (array $words): string {
+        if (count($words) === 1) {
+            return trim($words[0]);
+        }
+
+        return implode(' ', array_map(
+            static fn (string $word): string => preg_match('/^[\w@%+=:,.\/-]+$/', $word) === 1 ? $word : escapeshellarg($word),
+            $words
+        ));
+    };
+
+    /**
+     * The `--php` option: auto (the PHP of the project), none (the command is left as is) or a version.
+     */
+    $parseSupervisorPhp = static function (?string $php): ?string {
+        $value = strtolower(trim((string)$php));
+
+        if ($php === null || $value === \Valet\SupervisorJobs::PHP_AUTO) {
+            return \Valet\SupervisorJobs::PHP_AUTO;
+        }
+
+        if ($value === 'none') {
+            return null;
+        }
+
+        $version = PhpFpm::normalizePhpVersion($value);
+        if ($version === '') {
+            throw new InvalidArgumentException(sprintf('Invalid --php [%s]: use auto, none or a version such as 8.3.', $php));
+        }
+
+        return $version;
+    };
+
+    $parseSupervisorNumprocs = static function (string $value): int {
+        if (ctype_digit($value) !== true) {
+            throw new InvalidArgumentException(sprintf(
+                'Invalid --numprocs [%s]: use a number from 1 to %d.',
+                $value,
+                \Valet\SupervisorJobs::MAX_NUMPROCS
+            ));
+        }
+
+        return (int)$value;
+    };
+
+    /**
+     * Report what applying the jobs could not do.
+     * @param array{changed: list<string>, errors: array<string, string>} $result
+     */
+    $reportSupervisorResult = static function (array $result): void {
+        foreach ($result['errors'] as $name => $error) {
+            Writer::warn(sprintf('The job [%s] was not applied: %s', $name, $error));
+        }
+
+        if (!Supervisor::isRunning()) {
+            Writer::warn('The Supervisor daemon is not running; the jobs start with `valet start supervisor`.');
+        }
+    };
+
+    /**
+     * "RUNNING 2/5" while any process runs, else the state of the job.
+     * @param array{state: string, running: int, numprocs: int} $job
+     */
+    $supervisorStatusLabel = static function (array $job): string {
+        return in_array($job['state'], ['RUNNING', 'PARTIAL'], true)
+            ? sprintf('RUNNING %d/%d', $job['running'], $job['numprocs'])
+            : $job['state'];
+    };
+
+    /**
+     * Jobs targeted by `supervisor:start|stop|restart`: the given job, every job, or the jobs of a site
+     * (the one of the current directory by default). Null after printing why there is none.
+     * @return list<string>|null
+     */
+    $supervisorTargets = static function (?string $job, ?string $site, bool $all): ?array {
+        $jobs = SupervisorJobs::all();
+
+        if ($job !== null) {
+            if (SupervisorJobs::find($job) === null) {
+                Writer::error(sprintf('The job [%s] does not exist.', $job));
+
+                return null;
+            }
+
+            return [$job];
+        }
+
+        if ($all) {
+            $names = array_values(array_map(static fn (\Valet\SupervisorJob $item): string => $item->name, $jobs));
+            if ($names === []) {
+                Writer::error('There are no Supervisor jobs.');
+
+                return null;
+            }
+
+            return $names;
+        }
+
+        $site ??= Site::nameContainingDirectory((string)getcwd());
+        if ($site === null) {
+            Writer::error('The current directory is not served by Valet. Pass a job, --site or --all.');
+
+            return null;
+        }
+
+        $names = array_values(array_map(
+            static fn (\Valet\SupervisorJob $item): string => $item->name,
+            array_filter($jobs, static fn (\Valet\SupervisorJob $item): bool => Site::nameContainingDirectory($item->directory) === $site)
+        ));
+
+        if ($names === []) {
+            Writer::error(sprintf('The site [%s] has no Supervisor jobs.', $site));
+
+            return null;
+        }
+
+        return $names;
+    };
+
+    /**
+     * List the Supervisor jobs.
+     */
+    $app->command('supervisor [--site=] [--json]', function (
+        ?string $site,
+        bool $json,
+        OutputInterface $output
+    ) use ($supervisorEnabled, $supervisorStatusLabel) {
+        if (!$supervisorEnabled()) {
+            return 1;
+        }
+
+        $report = SupervisorJobs::report($json);
+        $jobs = $site === null
+            ? $report['jobs']
+            : array_values(array_filter($report['jobs'], static fn (array $job): bool => $job['site'] === $site));
+
+        if ($json) {
+            $output->writeln(
+                json_encode(['active' => $report['active'], 'jobs' => $jobs], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+                OutputInterface::OUTPUT_RAW
+            );
+
+            return 0;
+        }
+
+        if (!$report['active']) {
+            Writer::warn('The Supervisor daemon is not running. Start it with `valet start supervisor`.');
+        }
+
+        if ($jobs === []) {
+            Writer::info('No Supervisor jobs. Inside a project, create one with `valet supervisor:new -- php artisan queue:work`.');
+
+            return 0;
+        }
+
+        Writer::table(['Job', 'Site', 'Command', 'PHP', 'Status'], array_map(static fn (array $job): array => [
+            $job['name'],
+            $job['site'] ?? '-',
+            $job['command'],
+            $job['php_resolved'] ?? '-',
+            $supervisorStatusLabel($job),
+        ], $jobs));
+
+        return 0;
+    })->descriptions('List the Supervisor jobs and their status', [
+        '--site' => 'Only list the jobs of the given site',
+        '--json' => 'Output the jobs, with their processes, as JSON',
+    ]);
+
+    /**
+     * Create a Supervisor job in the current project.
+     */
+    $app->command(
+        'supervisor:new [--name=] [--dir=] [--php=] [--numprocs=] [--no-autostart] [--no-autorestart] [--extra=] [--dry-run] [cmd]*',
+        function (
+            ?string $name,
+            ?string $dir,
+            ?string $php,
+            ?string $numprocs,
+            bool $noAutostart,
+            bool $noAutorestart,
+            ?string $extra,
+            bool $dryRun,
+            array $cmd,
+            InputInterface $input,
+            OutputInterface $output
+        ) use ($supervisorEnabled, $joinSupervisorCommand, $parseSupervisorPhp, $parseSupervisorNumprocs, $reportSupervisorResult) {
+            Interact::setInteractive($input->isInteractive());
+
+            if (!$dryRun && !$supervisorEnabled()) {
+                return 1;
+            }
+
+            $directory = $dir !== null ? (realpath($dir) ?: $dir) : (string)getcwd();
+            /** @var array<int, string> $cmd */
+            $command = $joinSupervisorCommand($cmd);
+
+            if ($command === '' && Interact::isInteractive()) {
+                $command = trim(Interact::text(
+                    label: 'Which command should Supervisor keep running?',
+                    placeholder: 'php artisan queue:work'
+                ));
+
+                if ($command !== '') {
+                    $name ??= Interact::text(label: 'Job name', default: SupervisorJobs::suggestName($directory, $command));
+                    $numprocs ??= Interact::text(label: 'How many processes?', default: '1');
+                }
+            }
+
+            if ($command === '') {
+                Writer::error('Pass the command to run after --, e.g. `valet supervisor:new -- php artisan queue:work`.');
+
+                return 1;
+            }
+
+            try {
+                $job = new \Valet\SupervisorJob(
+                    name: $name ?? SupervisorJobs::suggestName($directory, $command),
+                    directory: $directory,
+                    command: $command,
+                    php: $parseSupervisorPhp($php),
+                    numprocs: $parseSupervisorNumprocs($numprocs ?? '1'),
+                    autostart: !$noAutostart,
+                    autorestart: !$noAutorestart,
+                    extra: $extra ?? '',
+                    createdAt: date(DATE_ATOM),
+                );
+
+                if ($dryRun) {
+                    $output->writeln(SupervisorJobs::preview($job), OutputInterface::OUTPUT_RAW);
+
+                    return 0;
+                }
+
+                $result = SupervisorJobs::create($job);
+            } catch (InvalidArgumentException|DomainException $exception) {
+                Writer::error($exception->getMessage());
+
+                return 1;
+            }
+
+            $version = SupervisorJobs::phpVersion($job);
+            Writer::info(sprintf(
+                'The job [%s] keeps `%s` running in [%s]%s, with %d process(es).',
+                $job->name,
+                $job->command,
+                $job->directory,
+                $version !== null ? ' on PHP ' . $version : '',
+                $job->numprocs
+            ));
+            $reportSupervisorResult($result);
+
+            return 0;
+        }
+    )->descriptions('Create a Supervisor job that keeps a command running in the current project', [
+        'cmd'              => 'The command to keep running, after --; e.g. -- php artisan queue:work --tries=3',
+        '--name'           => 'Job name (letters, numbers, _ and -); defaults to the site and the command, e.g. shop-queue-work',
+        '--dir'            => 'Directory the command runs in; defaults to the current directory',
+        '--php'            => 'PHP that replaces a leading `php`: auto (the PHP of the project, the default), a version such as 8.3, or none',
+        '--numprocs'       => 'Number of processes (1 to 50); defaults to 1',
+        '--no-autostart'   => 'Do not start the job when the daemon starts',
+        '--no-autorestart' => 'Do not restart the job when it exits',
+        '--extra'          => 'Additional Supervisor config, as key=value lines',
+        '--dry-run'        => 'Only print the Supervisor config of the job',
+    ]);
+
+    /**
+     * Change a Supervisor job.
+     */
+    $app->command(
+        'supervisor:edit job [--dir=] [--php=] [--numprocs=] [--autostart] [--no-autostart] [--autorestart] [--no-autorestart] [--extra=] [--dry-run] [cmd]*',
+        function (
+            string $job,
+            ?string $dir,
+            ?string $php,
+            ?string $numprocs,
+            bool $autostart,
+            bool $noAutostart,
+            bool $autorestart,
+            bool $noAutorestart,
+            ?string $extra,
+            bool $dryRun,
+            array $cmd,
+            OutputInterface $output
+        ) use ($supervisorEnabled, $joinSupervisorCommand, $parseSupervisorPhp, $parseSupervisorNumprocs, $reportSupervisorResult) {
+            if (!$supervisorEnabled()) {
+                return 1;
+            }
+
+            $current = SupervisorJobs::find($job);
+            if ($current === null) {
+                Writer::error(sprintf('The job [%s] does not exist.', $job));
+
+                return 1;
+            }
+
+            if (($autostart && $noAutostart) || ($autorestart && $noAutorestart)) {
+                Writer::error('Pass either --autostart or --no-autostart (and --autorestart or --no-autorestart), not both.');
+
+                return 1;
+            }
+
+            try {
+                $changes = [];
+                if ($dir !== null) {
+                    $changes['directory'] = realpath($dir) ?: $dir;
+                }
+                /** @var array<int, string> $cmd */
+                if ($cmd !== []) {
+                    $changes['command'] = $joinSupervisorCommand($cmd);
+                }
+                if ($php !== null) {
+                    $changes['php'] = $parseSupervisorPhp($php);
+                }
+                if ($numprocs !== null) {
+                    $changes['numprocs'] = $parseSupervisorNumprocs($numprocs);
+                }
+                if ($autostart || $noAutostart) {
+                    $changes['autostart'] = $autostart;
+                }
+                if ($autorestart || $noAutorestart) {
+                    $changes['autorestart'] = $autorestart;
+                }
+                if ($extra !== null) {
+                    $changes['extra'] = $extra;
+                }
+
+                if ($changes === []) {
+                    Writer::warn('Nothing to change: pass the options to change, or the new command after --.');
+
+                    return 1;
+                }
+
+                $updated = $current->with($changes);
+
+                if ($dryRun) {
+                    $output->writeln(SupervisorJobs::preview($updated), OutputInterface::OUTPUT_RAW);
+
+                    return 0;
+                }
+
+                $result = SupervisorJobs::update($updated);
+            } catch (InvalidArgumentException|DomainException $exception) {
+                Writer::error($exception->getMessage());
+
+                return 1;
+            }
+
+            Writer::info(sprintf('The job [%s] was updated and restarted.', $job));
+            $reportSupervisorResult($result);
+
+            return 0;
+        }
+    )->descriptions('Change a Supervisor job; only the given options change', [
+        'job'              => 'The job to change',
+        'cmd'              => 'The new command, after --',
+        '--dir'            => 'Directory the command runs in',
+        '--php'            => 'auto (the PHP of the project), a version such as 8.3, or none',
+        '--numprocs'       => 'Number of processes (1 to 50)',
+        '--autostart'      => 'Start the job when the daemon starts',
+        '--no-autostart'   => 'Do not start the job when the daemon starts',
+        '--autorestart'    => 'Restart the job when it exits',
+        '--no-autorestart' => 'Do not restart the job when it exits',
+        '--extra'          => 'Additional Supervisor config, as key=value lines (replaces the current one)',
+        '--dry-run'        => 'Only print the Supervisor config of the job',
+    ]);
+
+    /**
+     * Remove a Supervisor job.
+     */
+    $app->command('supervisor:remove job [-y|--yes]', function (
+        string $job,
+        bool $yes,
+        InputInterface $input
+    ) use ($supervisorEnabled, $reportSupervisorResult) {
+        Interact::setInteractive($input->isInteractive());
+
+        if (!$supervisorEnabled()) {
+            return 1;
+        }
+
+        if (SupervisorJobs::find($job) === null) {
+            Writer::error(sprintf('The job [%s] does not exist.', $job));
+
+            return 1;
+        }
+
+        if (!$yes && !Interact::confirm(label: sprintf('Remove the job [%s] and stop its processes?', $job), default: false)) {
+            Writer::warn('Nothing was removed.');
+
+            return 0;
+        }
+
+        $result = SupervisorJobs::remove($job);
+        Writer::info(sprintf('The job [%s] was removed.', $job));
+        $reportSupervisorResult($result);
+
+        return 0;
+    })->descriptions('Remove a Supervisor job and stop its processes', [
+        'job'   => 'The job to remove',
+        '--yes' => 'Do not ask for confirmation',
+    ]);
+
+    /**
+     * Start, stop or restart Supervisor jobs.
+     */
+    foreach (['start' => 'Start', 'stop' => 'Stop', 'restart' => 'Restart'] as $action => $verb) {
+        $app->command("supervisor:$action [job] [--site=] [--all]", function (
+            ?string $job,
+            ?string $site,
+            bool $all
+        ) use ($action, $supervisorEnabled, $supervisorTargets) {
+            if (!$supervisorEnabled()) {
+                return 1;
+            }
+
+            $names = $supervisorTargets($job, $site, $all);
+            if ($names === null) {
+                return 1;
+            }
+
+            if (!Supervisor::isRunning()) {
+                Writer::error('The Supervisor daemon is not running. Start it with `valet start supervisor`.');
+
+                return 1;
+            }
+
+            if ($action !== 'stop') {
+                // Pick up changes made outside Valet (e.g. a .valetphprc); `update` already restarts the changed jobs.
+                $result = SupervisorJobs::apply();
+                if ($action === 'restart') {
+                    $names = array_values(array_diff($names, $result['changed']));
+                }
+            }
+
+            $ctlOutput = $names === [] ? '' : Supervisor::ctl($action . ' ' . implode(' ', array_map(
+                static fn (string $name): string => escapeshellarg($name . ':*'),
+                $names
+            )));
+
+            foreach (preg_split('/\R/', trim($ctlOutput)) ?: [] as $line) {
+                if (str_contains($line, ': ')) {
+                    [$process, $outcome] = explode(': ', $line, 2);
+                    Writer::twoColumnDetail($process, $outcome);
+                }
+            }
+
+            return 0;
+        })->descriptions("$verb Supervisor jobs (by default, the jobs of the current site)", [
+            'job'    => 'The job to ' . $action,
+            '--site' => 'The site whose jobs to ' . $action,
+            '--all'  => ucfirst($action) . ' every job',
+        ]);
+    }
+
+    /**
+     * Status of the processes of the Supervisor jobs.
+     */
+    $app->command('supervisor:status [job] [--json]', function (
+        ?string $job,
+        bool $json,
+        OutputInterface $output
+    ) use ($supervisorEnabled) {
+        if (!$supervisorEnabled()) {
+            return 1;
+        }
+
+        if ($job !== null && SupervisorJobs::find($job) === null) {
+            Writer::error(sprintf('The job [%s] does not exist.', $job));
+
+            return 1;
+        }
+
+        $processes = Supervisor::processes();
+        $active = $processes !== null;
+        $processes = array_values(array_filter(
+            $processes ?? [],
+            static fn (array $process): bool => $job === null || $process['group'] === $job
+        ));
+
+        if ($json) {
+            $output->writeln(
+                json_encode(['active' => $active, 'processes' => $processes], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+                OutputInterface::OUTPUT_RAW
+            );
+
+            return 0;
+        }
+
+        if (!$active) {
+            Writer::error('The Supervisor daemon is not running. Start it with `valet start supervisor`.');
+
+            return 1;
+        }
+
+        Writer::table(['Job', 'Process', 'State', 'PID', 'Uptime'], array_map(static fn (array $process): array => [
+            $process['group'],
+            $process['name'],
+            $process['state'],
+            $process['pid'] ?? '-',
+            $process['uptime'] ?? $process['description'],
+        ], $processes));
+
+        return 0;
+    })->descriptions('Show the processes of the Supervisor jobs', [
+        'job'    => 'Only the processes of the given job',
+        '--json' => 'Output the processes as JSON',
+    ]);
+
+    /**
+     * Show the log of a Supervisor job.
+     */
+    $app->command('supervisor:logs job [-f|--follow] [--lines=]', function (
+        string $job,
+        bool $follow,
+        ?string $lines
+    ) use ($supervisorEnabled) {
+        if (!$supervisorEnabled()) {
+            return 1;
+        }
+
+        if (SupervisorJobs::find($job) === null) {
+            Writer::error(sprintf('The job [%s] does not exist.', $job));
+
+            return 1;
+        }
+
+        $file = SupervisorJobs::logFile($job);
+        if (!Filesystem::exists($file)) {
+            Writer::warn(sprintf('The job [%s] has no log yet (%s).', $job, $file));
+
+            return 0;
+        }
+
+        CommandLine::passthru(sprintf(
+            'tail -n %d %s %s',
+            $lines !== null && ctype_digit($lines) ? (int)$lines : 50,
+            $follow ? '-F' : '',
+            escapeshellarg($file)
+        ));
+
+        return 0;
+    })->descriptions('Show the log of a Supervisor job (stdout and stderr)', [
+        'job'      => 'The job whose log to show',
+        '--follow' => 'Keep printing new lines',
+        '--lines'  => 'Number of lines to show; defaults to 50',
+    ]);
+
+    /**
+     * Render every Supervisor job again, with the current PATH of the user's shell.
+     */
+    $app->command('supervisor:rebuild', function () use ($supervisorEnabled, $reportSupervisorResult) {
+        if (!$supervisorEnabled()) {
+            return 1;
+        }
+
+        $result = SupervisorJobs::rebuild(Supervisor::captureUserPath());
+        Writer::info(sprintf(
+            'The Supervisor jobs were rendered again with the PATH of your shell (%d changed).',
+            count($result['changed'])
+        ));
+        $reportSupervisorResult($result);
+
+        return 0;
+    })->descriptions('Render every Supervisor job again, e.g. after installing tools or changing the default Node version', []);
 
     /**
      * Open the current directory in the browser.

@@ -11,6 +11,7 @@ use Valet\Facades\Mailpit as MailpitFacade;
 use Valet\Facades\Mysql as MysqlFacade;
 use Valet\Facades\Nginx as NginxFacade;
 use Valet\Facades\PhpFpm as PhpFpmFacade;
+use Valet\Facades\Supervisor as SupervisorFacade;
 use Valet\Facades\ValetRedis as ValetRedisFacade;
 
 /**
@@ -29,12 +30,19 @@ class Services
      * Services the user may opt out of during `valet install`.
      */
     public const OPTIONAL = [
-        'mailpit' => 'Mailpit (mail catcher)',
-        'mysql'   => 'MySQL',
-        'mariadb' => 'MariaDB',
-        'redis'   => 'Redis',
-        'ngrok'   => 'Ngrok (site sharing)',
+        'mailpit'    => 'Mailpit (mail catcher)',
+        'mysql'      => 'MySQL',
+        'mariadb'    => 'MariaDB',
+        'redis'      => 'Redis',
+        'ngrok'      => 'Ngrok (site sharing)',
+        'supervisor' => 'Supervisor (background jobs)',
     ];
+
+    /**
+     * Optional services of installs predating the `services` option, which had all of them.
+     * Frozen, so services added later (e.g. Supervisor) are not reported as enabled there.
+     */
+    public const LEGACY_DEFAULT = ['mailpit', 'mysql', 'redis', 'ngrok'];
 
     /**
      * Optional entries that cannot be selected together.
@@ -58,8 +66,8 @@ class Services
     }
 
     /**
-     * Optional services enabled in config.json; a missing key means "all" with the MySQL entry
-     * (installs predating this option, whose database engine is whatever package is installed).
+     * Optional services enabled in config.json; a missing key means the services of installs predating
+     * this option ({@see LEGACY_DEFAULT}, whose database engine is whatever package is installed).
      * @return array<int, string>
      */
     public function enabledOptional(): array
@@ -67,7 +75,7 @@ class Services
         $configured = $this->config->get(self::CONFIG_KEY);
 
         if (!is_array($configured)) {
-            return array_values(array_diff(array_keys(self::OPTIONAL), ['mariadb']));
+            return self::LEGACY_DEFAULT;
         }
 
         return array_values(array_intersect(array_keys(self::OPTIONAL), $configured));
@@ -148,12 +156,16 @@ class Services
     }
 
     /**
-     * Options offered by `valet install`; MySQL is hidden where only MariaDB is packaged.
+     * Options offered by `valet install`; MySQL is hidden where only MariaDB is packaged, and so is any
+     * service the distribution does not package.
+     * @param array<int, string> $unavailable
      * @return array<string, string>
      */
-    public function installOptions(bool $forcesMariaDB): array
+    public function installOptions(bool $forcesMariaDB, array $unavailable = []): array
     {
-        return $forcesMariaDB ? array_diff_key(self::OPTIONAL, ['mysql' => true]) : self::OPTIONAL;
+        $hidden = $forcesMariaDB ? [...$unavailable, 'mysql'] : $unavailable;
+
+        return array_diff_key(self::OPTIONAL, array_flip($hidden));
     }
 
     /**
@@ -276,12 +288,13 @@ class Services
     private function restartHandlers(): array
     {
         return [
-            'dnsmasq' => static fn () => DnsMasqFacade::restart(),
-            'php'     => static fn () => PhpFpmFacade::restart(),
-            'nginx'   => static fn () => NginxFacade::restart(),
-            'mailpit' => static fn () => MailpitFacade::restart(),
-            'mysql'   => static fn () => MysqlFacade::restart(),
-            'redis'   => static fn () => ValetRedisFacade::restart(),
+            'dnsmasq'    => static fn () => DnsMasqFacade::restart(),
+            'php'        => static fn () => PhpFpmFacade::restart(),
+            'nginx'      => static fn () => NginxFacade::restart(),
+            'mailpit'    => static fn () => MailpitFacade::restart(),
+            'mysql'      => static fn () => MysqlFacade::restart(),
+            'redis'      => static fn () => ValetRedisFacade::restart(),
+            'supervisor' => static fn () => SupervisorFacade::restart(),
         ];
     }
 
@@ -292,11 +305,12 @@ class Services
     private function stopHandlers(): array
     {
         return [
-            'php'     => static fn () => PhpFpmFacade::stop(),
-            'nginx'   => static fn () => NginxFacade::stop(),
-            'mailpit' => static fn () => MailpitFacade::stop(),
-            'mysql'   => static fn () => MysqlFacade::stop(),
-            'redis'   => static fn () => ValetRedisFacade::stop(),
+            'php'        => static fn () => PhpFpmFacade::stop(),
+            'nginx'      => static fn () => NginxFacade::stop(),
+            'mailpit'    => static fn () => MailpitFacade::stop(),
+            'mysql'      => static fn () => MysqlFacade::stop(),
+            'redis'      => static fn () => ValetRedisFacade::stop(),
+            'supervisor' => static fn () => SupervisorFacade::stop(),
         ];
     }
 }

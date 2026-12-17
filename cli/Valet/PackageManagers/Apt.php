@@ -58,6 +58,19 @@ class Apt implements PackageManager
     }
 
     /**
+     * Determine if the given package is installed or can be installed from the configured repositories.
+     */
+    public function available(string $package): bool
+    {
+        if ($this->installed($package)) {
+            return true;
+        }
+
+        // One `package | version | source` line per repository that ships it, nothing otherwise.
+        return str_contains($this->cli->run('apt-cache madison '.escapeshellarg($package).' 2>/dev/null'), '|');
+    }
+
+    /**
      * Ensure that the given package is installed.
      */
     public function ensureInstalled(string $package): void
