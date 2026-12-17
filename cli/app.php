@@ -51,7 +51,7 @@ if (file_exists(__DIR__ . '/../vendor/autoload.php')) {
  */
 Container::setInstance(new Container());
 Container::getInstance()->singleton(\Valet\Interact::class);
-$version = '2.6.1';
+$version = '2.7.0';
 
 $app = new Application('ValetLinux+', $version);
 
