@@ -23,7 +23,7 @@ All documentation lives on the **[Valet Linux+ website](https://valet-linux-plus
 - [Requirements](https://valet-linux-plus.ebertsystem.com.br/requirements) and [installation](https://valet-linux-plus.ebertsystem.com.br/installation)
 - [Migrating from `genesisweb/valet-linux-plus`](https://valet-linux-plus.ebertsystem.com.br/migration) and [upgrading](https://valet-linux-plus.ebertsystem.com.br/upgrade)
 - [Serving sites](https://valet-linux-plus.ebertsystem.com.br/serving-sites), [per-project Nginx config](https://valet-linux-plus.ebertsystem.com.br/nginx-config) and [sharing](https://valet-linux-plus.ebertsystem.com.br/sharing)
-- [PHP versions](https://valet-linux-plus.ebertsystem.com.br/php-version), [isolation](https://valet-linux-plus.ebertsystem.com.br/isolate-version), [databases](https://valet-linux-plus.ebertsystem.com.br/database) and [services](https://valet-linux-plus.ebertsystem.com.br/services)
+- [PHP versions](https://valet-linux-plus.ebertsystem.com.br/php-version), [isolation](https://valet-linux-plus.ebertsystem.com.br/isolate-version), [databases](https://valet-linux-plus.ebertsystem.com.br/database), [services](https://valet-linux-plus.ebertsystem.com.br/services) and [Supervisor jobs](https://valet-linux-plus.ebertsystem.com.br/supervisor)
 - [Commands](https://valet-linux-plus.ebertsystem.com.br/commands), [drivers](https://valet-linux-plus.ebertsystem.com.br/drivers) and [troubleshooting](https://valet-linux-plus.ebertsystem.com.br/troubleshooting)
 - [Desktop app](https://valet-linux-plus.ebertsystem.com.br/desktop-app) (optional, [releases](https://github.com/FernandoEbert/valet-linux-plus-desktop/releases/latest))
 
