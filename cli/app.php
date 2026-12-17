@@ -30,6 +30,7 @@ use Valet\Facades\SiteNginxOverride;
 use Valet\Facades\SiteProxy;
 use Valet\Facades\SiteSecure;
 use Valet\Facades\StateReporter;
+use Valet\Facades\Supervisor;
 use Valet\Facades\Valet;
 use Valet\Facades\ValetRedis;
 
@@ -78,15 +79,31 @@ $app->command('install [--ignore-selinux] [--mariadb] [--services=]', function (
     $installedEngine = Mysql::installedEngine();
     $forcesMariaDB = Mysql::forcesMariaDB();
 
+    // Supervisor is not packaged everywhere (Solus) or needs an extra repository (EPEL on RHEL and its rebuilds).
+    $unavailable = Supervisor::isAvailable() ? [] : ['supervisor'];
+    if ($unavailable !== [] && ($reason = Supervisor::unavailableReason()) !== null) {
+        Writer::warn($reason);
+    }
+    $installOptions = Services::installOptions($forcesMariaDB, $unavailable);
+
     $optional = $services !== null
         ? Services::parseList($services)
         : Interact::multiselect(
             label: 'Which optional services do you want to install? (Nginx, PHP-FPM and DnsMasq are always installed)',
-            options: Services::installOptions($forcesMariaDB),
-            default: Services::installDefaults($installedEngine, $forcesMariaDB),
+            options: $installOptions,
+            default: array_values(array_intersect(
+                Services::installDefaults($installedEngine, $forcesMariaDB),
+                array_keys($installOptions)
+            )),
             exclusive: \Valet\Services::EXCLUSIVE,
             hint: 'Space toggles an option. MySQL and MariaDB are mutually exclusive.',
         );
+
+    if (in_array('supervisor', $optional, true) && $unavailable !== []) {
+        Writer::error(Supervisor::unavailableReason() ?? 'Supervisor is not packaged for this distribution.');
+
+        return 1;
+    }
 
     if ($unknown = Services::unknown($optional)) {
         Writer::error(sprintf(
@@ -135,6 +152,18 @@ $app->command('install [--ignore-selinux] [--mariadb] [--services=]', function (
         ValetRedis::install();
     }
 
+    if (in_array('supervisor', $optional, true)) {
+        try {
+            Supervisor::install();
+        } catch (\DomainException $exception) { // @phpstan-ignore catch.neverThrown (thrown behind the facade)
+            Writer::error('Supervisor was not installed: ' . $exception->getMessage());
+            $optional = Services::setEnabledOptional(array_diff($optional, ['supervisor']));
+        }
+    } else {
+        // Deselected: stop and remove the service; the jobs stay for a later install.
+        Supervisor::uninstall();
+    }
+
     Nginx::restart();
 
     if ($engine !== null) {
@@ -160,7 +189,7 @@ $app->command('install [--ignore-selinux] [--mariadb] [--services=]', function (
 })->descriptions('Install the Valet services', [
     '--ignore-selinux' => 'Skip SELinux checks',
     '--mariadb'        => 'Install MariaDB instead of MySQL (implies the database service)',
-    '--services'       => 'Comma separated optional services to install, skipping the prompt (mailpit,mysql|mariadb,redis,ngrok); empty for none',
+    '--services'       => 'Comma separated optional services to install, skipping the prompt (mailpit,mysql|mariadb,redis,ngrok,supervisor); empty for none',
 ]);
 
 /**
@@ -214,6 +243,7 @@ if (is_dir(VALET_HOME_PATH)) {
         PhpFpm::uninstall();
         DnsMasq::uninstall();
         Mailpit::uninstall();
+        Supervisor::uninstall();
         Configuration::uninstall();
         Valet::uninstall();
 

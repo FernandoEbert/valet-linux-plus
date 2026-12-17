@@ -14,6 +14,7 @@ use Valet\Mysql;
 use Valet\Nginx;
 use Valet\PhpFpm;
 use Valet\Services;
+use Valet\Supervisor;
 use Valet\Tests\TestCase;
 use Valet\ValetRedis;
 
@@ -194,5 +195,45 @@ class ServicesTest extends TestCase
         $this->assertSame(['mysql'], $this->services->withDatabaseEngine(['mysql'], null));
         $this->assertSame('mariadb', $this->services->selectedDatabaseEngine(['redis', 'mariadb']));
         $this->assertNull($this->services->selectedDatabaseEngine(['redis']));
+    }
+
+    /**
+     * @test
+     */
+    public function itWillNotEnableSupervisorOnInstallsPredatingTheServicesOption(): void
+    {
+        $this->assertSame(Services::LEGACY_DEFAULT, $this->services->enabledOptional());
+        $this->assertFalse($this->services->isEnabled('supervisor'));
+        $this->assertNotContains('supervisor', $this->services->installDefaults(null, false));
+    }
+
+    /**
+     * @test
+     */
+    public function itWillHideServicesTheDistributionDoesNotPackage(): void
+    {
+        $this->assertArrayHasKey('supervisor', $this->services->installOptions(false));
+        $this->assertArrayNotHasKey('supervisor', $this->services->installOptions(false, ['supervisor']));
+
+        $options = $this->services->installOptions(true, ['supervisor']);
+        $this->assertArrayNotHasKey('supervisor', $options);
+        $this->assertArrayNotHasKey('mysql', $options);
+        $this->assertArrayHasKey('mariadb', $options);
+    }
+
+    /**
+     * @test
+     */
+    public function itWillRestartAndStopSupervisorWhenEnabled(): void
+    {
+        $this->config->set('services', ['supervisor']);
+
+        $supervisor = Mockery::mock(Supervisor::class);
+        $supervisor->shouldReceive('restart')->once();
+        $supervisor->shouldReceive('stop')->once();
+        swap(Supervisor::class, $supervisor);
+
+        $this->services->restart(['supervisor']);
+        $this->services->stop(['supervisor']);
     }
 }

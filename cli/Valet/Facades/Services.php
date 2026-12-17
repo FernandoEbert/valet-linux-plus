@@ -9,7 +9,7 @@ namespace Valet\Facades;
  * @method static bool isEnabled(string $service)
  * @method static array enabledServices()
  * @method static array conflicts(array $services)
- * @method static array installOptions(bool $forcesMariaDB)
+ * @method static array installOptions(bool $forcesMariaDB, array $unavailable = [])
  * @method static array installDefaults(?string $installedEngine, bool $forcesMariaDB)
  * @method static array withDatabaseEngine(array $services, ?string $engine)
  * @method static string|null selectedDatabaseEngine(array $services)
