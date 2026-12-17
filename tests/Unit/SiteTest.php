@@ -200,4 +200,37 @@ class SiteTest extends TestCase
 
         $this->assertSame($expected, $this->site->nameForDirectory($directory));
     }
+
+    public static function containingDirectoryProvider(): array
+    {
+        return [
+            'the site itself' => ['/parked/blog', 'blog'],
+            'a folder inside the site' => ['/parked/blog/app/Jobs', 'blog'],
+            'inside a linked site' => ['/projects/shop/storage', 'store'],
+            'the deepest site wins' => ['/projects/shop/packages/admin/src', 'admin'],
+            'same prefix, other folder' => ['/projects/shopping', null],
+            'not served' => ['/tmp/nothing', null],
+        ];
+    }
+
+    /**
+     * @test
+     * @dataProvider containingDirectoryProvider
+     */
+    public function itWillFindTheSiteContainingADirectory(string $directory, ?string $expected): void
+    {
+        $this->config->shouldReceive('get')->with('paths', [])->andReturn(['/parked']);
+        $this->filesystem->shouldReceive('scandir')->with('/parked')->andReturn(['blog']);
+        $this->filesystem->shouldReceive('isDir')->with('/parked/blog')->andReturnTrue();
+        $this->filesystem->shouldReceive('scandir')->with(VALET_HOME_PATH . '/Sites')->andReturn(['store', 'admin']);
+        $this->filesystem->shouldReceive('realpath')
+            ->with(VALET_HOME_PATH . '/Sites/store')
+            ->andReturn('/projects/shop');
+        $this->filesystem->shouldReceive('realpath')
+            ->with(VALET_HOME_PATH . '/Sites/admin')
+            ->andReturn('/projects/shop/packages/admin');
+        $this->filesystem->shouldReceive('realpath')->andReturnUsing(fn (string $path): string => $path);
+
+        $this->assertSame($expected, $this->site->nameContainingDirectory($directory));
+    }
 }

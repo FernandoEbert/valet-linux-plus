@@ -112,6 +112,28 @@ class Site
     }
 
     /**
+     * Get the name of the site that contains a directory (the site itself or any folder inside it),
+     * null when the directory is outside every served site. The deepest site wins.
+     */
+    public function nameContainingDirectory(string $directory): ?string
+    {
+        $directory = rtrim($this->files->realpath($directory) ?: $directory, '/');
+        $match = null;
+        $matchLength = -1;
+
+        foreach ($this->servedSites() as $name => $path) {
+            $path = rtrim($this->files->realpath($path) ?: $path, '/');
+
+            if (($directory === $path || str_starts_with($directory, $path . '/')) && \strlen($path) > $matchLength) {
+                $match = (string)$name;
+                $matchLength = \strlen($path);
+            }
+        }
+
+        return $match;
+    }
+
+    /**
      * List of all sites served by valet (parked and linked), keyed by site name.
      * @return Collection<int|string, string>
      */
