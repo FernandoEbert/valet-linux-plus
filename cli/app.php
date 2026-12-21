@@ -1730,10 +1730,11 @@ if (is_dir(VALET_HOME_PATH)) {
     /**
      * Show the log of a Supervisor job.
      */
-    $app->command('supervisor:logs job [-f|--follow] [--lines=]', function (
+    $app->command('supervisor:logs job [-f|--follow] [--lines=] [--clear]', function (
         string $job,
         bool $follow,
-        ?string $lines
+        ?string $lines,
+        bool $clear
     ) use ($supervisorEnabled) {
         if (!$supervisorEnabled()) {
             return 1;
@@ -1743,6 +1744,13 @@ if (is_dir(VALET_HOME_PATH)) {
             Writer::error(sprintf('The job [%s] does not exist.', $job));
 
             return 1;
+        }
+
+        if ($clear) {
+            SupervisorJobs::clearLog($job);
+            Writer::info(sprintf('The log of the job [%s] was cleared.', $job));
+
+            return 0;
         }
 
         $file = SupervisorJobs::logFile($job);
@@ -1764,6 +1772,7 @@ if (is_dir(VALET_HOME_PATH)) {
         'job'      => 'The job whose log to show',
         '--follow' => 'Keep printing new lines',
         '--lines'  => 'Number of lines to show; defaults to 50',
+        '--clear'  => 'Empty the log and delete its rotated backups instead of showing it',
     ]);
 
     /**

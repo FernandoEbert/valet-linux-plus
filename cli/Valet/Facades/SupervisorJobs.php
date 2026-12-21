@@ -26,6 +26,7 @@ use Valet\SupervisorJob;
  * @method static list<string> inside(string $path)
  * @method static array{active: bool, jobs: list<JobReport>} report(bool $withProcesses = false)
  * @method static string      logFile(string $name)
+ * @method static void        clearLog(string $name)
  */
 class SupervisorJobs extends Facade
 {

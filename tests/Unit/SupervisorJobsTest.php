@@ -420,6 +420,38 @@ class SupervisorJobsTest extends TestCase
         $this->assertSame([], $this->jobs->inside($this->projects . '/sh'));
     }
 
+    /**
+     * @test
+     */
+    public function itWillClearTheLogOfAJobAndItsBackups(): void
+    {
+        $log = VALET_HOME_PATH . '/Log/supervisor-shop-horizon.log';
+        $this->files->put($log, "first\nsecond\n");
+        $this->files->put($log . '.1', 'rotated');
+        $this->files->put($log . '.2', 'rotated');
+        $this->files->put(VALET_HOME_PATH . '/Log/supervisor-shop-horizon-2.log', 'other job');
+        $inode = fileinode($log);
+
+        $this->jobs->clearLog('shop-horizon');
+
+        clearstatcache();
+        $this->assertSame('', $this->files->get($log));
+        $this->assertSame($inode, fileinode($log), 'truncated in place, not replaced');
+        $this->assertFileDoesNotExist($log . '.1');
+        $this->assertFileDoesNotExist($log . '.2');
+        $this->assertSame('other job', $this->files->get(VALET_HOME_PATH . '/Log/supervisor-shop-horizon-2.log'));
+    }
+
+    /**
+     * @test
+     */
+    public function itWillNotCreateALogWhenClearingAJobThatNeverLogged(): void
+    {
+        $this->jobs->clearLog('shop-horizon');
+
+        $this->assertFileDoesNotExist(VALET_HOME_PATH . '/Log/supervisor-shop-horizon.log');
+    }
+
     private function newJobs(): SupervisorJobs
     {
         return new SupervisorJobs(
