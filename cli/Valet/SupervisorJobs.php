@@ -381,6 +381,26 @@ class SupervisorJobs
     }
 
     /**
+     * Empty the log of a job and delete its rotated backups (`.log.1`, `.log.2`…).
+     *
+     * The log is truncated in place rather than removed: every process of the job writes to the
+     * same file, opened by supervisord in append mode, so they keep logging from the start of it.
+     * `supervisorctl clear` would remove and reopen it once per process, leaving the other
+     * processes writing to a deleted file.
+     */
+    public function clearLog(string $name): void
+    {
+        $file = $this->logFile($name);
+        if ($this->files->exists($file)) {
+            $this->files->put($file, '');
+        }
+
+        foreach (glob($file . '.[0-9]*') ?: [] as $backup) {
+            $this->files->unlink($backup);
+        }
+    }
+
+    /**
      * @param list<Process>|null $processes
      * @return JobReport
      */
